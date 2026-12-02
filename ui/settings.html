@@ -113,19 +113,19 @@
                     class="text-sm text-blue-600 hover:text-blue-800 font-medium" data-i18n="set.addListen">+ Add listen address</button>
           </div>
           <p class="text-xs text-gray-400" data-i18n="set.listenFormat">Format: host:port. Examples: 0.0.0.0:8080 (all IPv4), [::]:8080 (all IPv6), [::1]:8080 (IPv6 localhost), 192.168.1.10:3128.</p>
-          <p class="text-xs text-gray-400">The TLS variants ("over TLS") present a certificate signed by this proxy's CA, so clients must trust the CA to connect to the proxy endpoint itself. Restart after saving changes.</p>
+          <p class="text-xs text-gray-400">The TLS variants ("over TLS") present a certificate signed by this proxy's CA, so clients must trust the CA to connect to the proxy endpoint itself. Listeners are rebound as soon as you save.</p>
         </div>
 
-        <!-- TUN / tun2socks -->
+        <!-- TUN capture (settings key kept as "tun2socks" for compatibility) -->
         <div class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mb-4">
           <div>
-            <h2 class="text-sm font-semibold text-gray-900">TUN / tun2socks</h2>
-            <p class="text-xs text-gray-500 mt-0.5">Capture this machine's traffic through a TUN interface and send it into the filter. This runs the official <span class="font-mono">tun2socks</span> binary as a separate process. On Windows that process needs Administrator; on Linux the service needs root or CAP_NET_ADMIN (under systemd, the <span class="font-mono">tun2socks.conf</span> drop-in grants it &mdash; see packaging/README.md). Restart after saving changes.</p>
+            <h2 class="text-sm font-semibold text-gray-900">TUN capture</h2>
+            <p class="text-xs text-gray-500 mt-0.5">Capture this machine's own traffic through a virtual network device and send it into the filter. The TCP/IP stack is built in &mdash; there is no separate tun2socks program to install. Needs Administrator on Windows; on Linux, root or CAP_NET_ADMIN (under systemd, install the <span class="font-mono">capture.conf</span> drop-in: <span class="font-mono">packaging/install.sh &lt;binary&gt; --capture</span>). Starts, stops and reconfigures as soon as you save.</p>
           </div>
           <div class="grid grid-cols-2 gap-3 text-xs">
             <div class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2">
               <div class="text-gray-500">Runtime</div>
-              <div class="font-medium" x-text="status.tun2socks && status.tun2socks.running ? `Running (pid ${status.tun2socks.pid})` : 'Stopped'"></div>
+              <div class="font-medium" x-text="status.tun2socks && status.tun2socks.running ? 'Running' : 'Stopped'"></div>
             </div>
             <div class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2">
               <div class="text-gray-500">Platform</div>
@@ -136,27 +136,9 @@
               <div class="font-medium" x-text="status.tun2socks && status.tun2socks.privilege_ok ? status.tun2socks.privilege : 'needs admin/root or CAP_NET_ADMIN'"></div>
             </div>
             <div class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2">
-              <div class="text-gray-500">Dedicated SOCKS5 listener</div>
-              <div class="font-mono" x-text="status.tun2socks && status.tun2socks.socks_addr ? status.tun2socks.socks_addr : 'assigned on start'"></div>
+              <div class="text-gray-500">Device</div>
+              <div class="font-mono" x-text="status.tun2socks && status.tun2socks.device_name ? status.tun2socks.device_name : settings.tun2socks.device_name"></div>
             </div>
-          </div>
-          <p class="text-xs text-gray-400">Captured traffic is routed into a dedicated SOCKS5 listener the filter creates and owns. It is not part of the proxy listeners above and cannot be edited &mdash; tun2socks needs a SOCKS5 endpoint that carries UDP.</p>
-
-          <!-- tun2socks binary -->
-          <div class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-3 space-y-2">
-            <div class="flex items-center justify-between gap-3">
-              <div class="text-xs">
-                <div class="text-gray-500">tun2socks binary</div>
-                <div class="font-medium" x-text="status.tun2socks && status.tun2socks.binary_present ? (status.tun2socks.binary_version || 'installed') : 'not installed'"></div>
-                <div class="font-mono text-gray-400 mt-0.5" x-show="status.tun2socks && status.tun2socks.binary_path" x-cloak
-                     x-text="status.tun2socks.binary_path"></div>
-              </div>
-              <button type="button" @click="downloadTun2socks()" :disabled="tunDownloading"
-                      class="shrink-0 bg-blue-600 text-white px-3 py-2 rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-50">
-                <span x-text="tunDownloading ? 'Downloading...' : (status.tun2socks && status.tun2socks.binary_present ? 'Re-download' : 'Download tun2socks')"></span>
-              </button>
-            </div>
-            <p class="text-xs text-gray-400">Fetched from the official GitHub releases (<span class="font-mono">tun2socks.com</span>) and verified against the published SHA-256, then installed next to this application.</p>
           </div>
 
           <div x-show="status.tun2socks && status.tun2socks.last_error" x-cloak
@@ -164,7 +146,7 @@
                x-text="status.tun2socks.last_error"></div>
           <label class="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.tun2socks.enabled" />
-            <span class="text-sm text-gray-700">Enable TUN capture on startup</span>
+            <span class="text-sm text-gray-700">Enable TUN capture</span>
           </label>
           <div class="grid grid-cols-2 gap-4">
             <div>
@@ -195,7 +177,11 @@
           </div>
           <label class="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.tun2socks.auto_routes" />
-            <span class="text-sm text-gray-700">Configure TUN address, DNS, and default route automatically</span>
+            <span class="text-sm text-gray-700">Manage routes automatically <span class="text-gray-400">(Linux: private table 8888, so the main routing table is never edited; elsewhere add routes to the device yourself)</span></span>
+          </label>
+          <label class="flex items-center gap-3 cursor-pointer">
+            <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.tun2socks.ipv6" />
+            <span class="text-sm text-gray-700">Capture IPv6 too <span class="text-gray-400">(IPv4 is still captured if this host has IPv6 disabled)</span></span>
           </label>
           <div>
             <label class="text-xs font-medium text-gray-700 block mb-1">DNS servers</label>
@@ -255,7 +241,7 @@
         <div class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mb-4">
           <div>
             <h2 class="text-sm font-semibold text-gray-900">Upstream Proxy</h2>
-            <p class="text-xs text-gray-500 mt-0.5">When set, all regular-mode listeners forward through this parent proxy. Restart the proxy after changing.</p>
+            <p class="text-xs text-gray-500 mt-0.5">When set, all regular-mode listeners forward through this parent proxy. Applies to new connections as soon as you save.</p>
           </div>
           <div class="grid grid-cols-2 gap-4">
             <div>
@@ -453,7 +439,7 @@
         <div class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mt-4">
           <div>
             <h2 class="text-sm font-semibold text-gray-900">Management HTTPS</h2>
-            <p class="text-xs text-gray-500 mt-0.5">Serve this interface over TLS instead of plain HTTP &mdash; including the login request. Restart after saving changes.</p>
+            <p class="text-xs text-gray-500 mt-0.5">Serve this interface over TLS instead of plain HTTP &mdash; including the login request. The server switches as soon as you save; reopen this page with the new scheme.</p>
           </div>
           <label class="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.mgmt_tls" />
@@ -473,7 +459,7 @@
             <input type="text" x-model="settings.mgmt_key_file" placeholder="/etc/ssl/private/webfilter.key"
                    autocomplete="off" spellcheck="false"
                    class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
-            <p class="text-xs text-gray-400 mt-1">Set both or neither. The pair is loaded and checked when you save, so a bad path is reported here rather than taking the interface down on the next restart.</p>
+            <p class="text-xs text-gray-400 mt-1">Set both or neither. The pair is loaded and checked when you save, so a bad path is reported here rather than taking the interface down.</p>
           </div>
         </div>
 
@@ -575,7 +561,7 @@
                 <input type="file" accept=".pem,application/x-pem-file" class="hidden" @change="importCa($event)" />
               </label>
             </div>
-            <p class="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded px-3 py-2 mt-3" data-i18n="set.caImportNote">Importing replaces this instance's CA with the uploaded mitmproxy-ca.pem. Restart the proxy afterwards for it to take effect.</p>
+            <p class="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded px-3 py-2 mt-3" data-i18n="set.caImportNote">Importing replaces this instance's CA with the uploaded PEM bundle (certificate + private key). New connections use it immediately; every client must trust the imported CA.</p>
           </div>
         </div>
 
@@ -583,7 +569,7 @@
         <div class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 mt-4 space-y-5">
           <div>
             <h2 class="text-sm font-semibold text-gray-900">Configuration Backup</h2>
-            <p class="text-xs text-gray-500 mt-0.5">Export all policies and settings as a single ZIP for migration or disaster-recovery. The CA bundle is exported separately above.</p>
+            <p class="text-xs text-gray-500 mt-0.5">Export all policies and settings as a single JSON file for migration or disaster recovery. The CA bundle is exported separately above.</p>
           </div>
           <div class="flex flex-wrap items-center gap-3">
             <a href="/api/backup"
@@ -594,10 +580,10 @@
             <label class="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-gray-700 bg-gray-100 rounded-lg hover:bg-gray-200 cursor-pointer">
               <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"/></svg>
               Import configuration…
-              <input type="file" accept=".zip,application/zip" class="hidden" @change="importBackup($event)" />
+              <input type="file" accept=".json,application/json" class="hidden" @change="importBackup($event)" />
             </label>
           </div>
-          <p class="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded px-3 py-2">Importing overwrites all current policies and settings with those in the ZIP. Restart the proxy afterwards for settings changes to take full effect.</p>
+          <p class="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded px-3 py-2">Importing overwrites the policies and settings contained in the file. Everything applies immediately except <span class="font-mono">cert_dir</span>, <span class="font-mono">logs_dir</span> and <span class="font-mono">policies_dir</span>, which need a restart (you will be told if they changed).</p>
         </div>
 
         <!-- Single save bar — every section above writes the whole settings object -->
@@ -615,7 +601,7 @@
           </div>
           <div class="flex items-center gap-4">
             <button @click="save()" class="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700" data-i18n="set.save">Save Settings</button>
-            <p class="text-xs text-gray-400">Most settings apply immediately. Listen addresses, ports, directories and the capture modes are bound at startup &mdash; saving one of those says so above.</p>
+            <p class="text-xs text-gray-400">Settings apply as soon as you save, including listeners, the management address and capture. Only <span class="font-mono">cert_dir</span>, <span class="font-mono">logs_dir</span> and <span class="font-mono">policies_dir</span> need a restart &mdash; saving one of those says so above.</p>
           </div>
         </div>
       </div>
@@ -625,7 +611,7 @@
   <script>
     function settingsPage() {
       return {
-        settings: { proxy_listen: ['0.0.0.0:8080', 'socks5@127.0.0.1:1080'], mgmt_host: '0.0.0.0', mgmt_port: 8000, cert_dir: './certs', policies_dir: './policies', logs_dir: './logs', categories_dir: './categories', log_blocks: true, log_requests: true, log_retention_days: 30, default_policy: null, auth_enabled: false, has_password: false, pac_proxy_host: '', pac_direct_hosts: [], pac_direct_ips: [], mgmt_hostname: 'web.filter', upstream_proxy: '', upstream_auth: '', ui_language: 'en', proxy_auth_enabled: false, proxy_auth_username: '', has_proxy_auth: false, adblock: { dir: './adblock', update_hours: 24, custom_lists: [] }, tun2socks: { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] } },
+        settings: { proxy_listen: ['0.0.0.0:8080', 'socks5@127.0.0.1:1080'], mgmt_host: '0.0.0.0', mgmt_port: 8000, cert_dir: './certs', policies_dir: './policies', logs_dir: './logs', categories_dir: './categories', log_blocks: true, log_requests: true, log_retention_days: 30, default_policy: null, auth_enabled: false, has_password: false, pac_proxy_host: '', pac_direct_hosts: [], pac_direct_ips: [], mgmt_hostname: 'web.filter', upstream_proxy: '', upstream_auth: '', ui_language: 'en', proxy_auth_enabled: false, proxy_auth_username: '', has_proxy_auth: false, adblock: { dir: './adblock', update_hours: 24, custom_lists: [] }, tun2socks: { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] } },
         status: { proxy_port: null, tun2socks: { running: false, platform: 'unknown', supported: false, privilege_ok: false, socks_addr: '', binary_present: false } },
         newPassword: '',
         newProxyAuthPassword: '',
@@ -636,7 +622,6 @@
         alertType: 'success',
         restartRequired: [],
         wg: { enabled: false },
-        tunDownloading: false,
 
         listenMode(entry) {
           const head = String(entry || '').split('@')[0].split(':')[0].toLowerCase();
@@ -844,15 +829,19 @@
           const file = event.target.files && event.target.files[0];
           event.target.value = '';
           if (!file) return;
-          const fd = new FormData();
-          fd.append('file', file);
           try {
-            const res = await fetch('/api/backup', { method: 'POST', body: fd });
+            const res = await fetch('/api/backup/restore', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: await file.text(),
+            });
             const body = await res.json().catch(() => ({}));
             if (res.ok) {
-              const n = (body.restored_policies || []).length;
-              this.alert = `Restored: ${n} ${n === 1 ? 'policy' : 'policies'}${body.restored_settings ? ' + settings' : ''}.`;
+              const n = body.policies || 0;
+              this.alert = `Restored ${n} ${n === 1 ? 'policy' : 'policies'}.`;
               this.alertType = 'success';
+              this.restartRequired = Array.isArray(body.restart_required) ? body.restart_required : [];
+              await this.init();
             } else {
               this.alert = body.detail || 'Import failed.';
               this.alertType = 'error';
@@ -865,36 +854,11 @@
         },
 
         normalizeTun(t) {
-          const d = { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] };
+          const d = { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] };
           const out = { ...d, ...(t || {}) };
           if (!Array.isArray(out.dns_servers)) out.dns_servers = d.dns_servers;
           if (!Array.isArray(out.bypass_cidrs)) out.bypass_cidrs = d.bypass_cidrs;
           return out;
-        },
-
-        // Installs the official tun2socks binary beside this application. The
-        // download runs server-side (it needs to write next to the executable),
-        // so this just kicks it off and refreshes the status tiles afterwards.
-        async downloadTun2socks() {
-          this.tunDownloading = true;
-          try {
-            const r = await fetch('/api/tun2socks/download', { method: 'POST' });
-            const body = await r.json().catch(() => ({}));
-            if (r.ok) {
-              this.alert = `tun2socks ${body.binary ? body.binary.version : ''} installed.`;
-              this.alertType = 'success';
-              await this.loadStatus();
-            } else {
-              this.alert = body.detail || 'Download failed.';
-              this.alertType = 'error';
-            }
-          } catch (e) {
-            this.alert = window.wfT('set.netErr');
-            this.alertType = 'error';
-          } finally {
-            this.tunDownloading = false;
-          }
-          setTimeout(() => { this.alert = ''; }, 6000);
         },
 
         async logout() { await fetch('/api/logout', { method: 'POST' }); location.href = 'login.html'; },
