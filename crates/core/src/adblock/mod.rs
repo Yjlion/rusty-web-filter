@@ -220,7 +220,7 @@ impl AdblockStore {
 
     pub fn apply(&self, s: &AdblockSettings) {
         let mut c = self.cfg.write();
-        if c.dir != PathBuf::from(&s.dir) {
+        if c.dir != s.dir {
             self.engines.lock().clear();
         }
         c.dir = PathBuf::from(&s.dir);

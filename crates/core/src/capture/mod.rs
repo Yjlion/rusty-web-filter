@@ -78,13 +78,12 @@ impl CaptureManager {
         Self::stop_tun(&mut st);
         st.cfg = want.clone();
         st.last_error.clear();
-        if let Some(cfg) = want {
-            if let Err(e) = self.start_tun(&mut st, &cfg) {
+        if let Some(cfg) = want
+            && let Err(e) = self.start_tun(&mut st, &cfg) {
                 tracing::warn!("tun: capture not started: {e}");
                 st.last_error = e;
                 Self::stop_tun(&mut st);
             }
-        }
         self.snapshot_tun(&st, cfg);
     }
 
@@ -164,13 +163,12 @@ impl CaptureManager {
         self.stop_gateway(&mut st).await;
         st.cfg = want.clone();
         st.last_error.clear();
-        if want.is_some() {
-            if let Err(e) = self.start_gateway(&mut st, cfg, mgmt_port).await {
+        if want.is_some()
+            && let Err(e) = self.start_gateway(&mut st, cfg, mgmt_port).await {
                 tracing::warn!("gateway: not started: {e}");
                 st.last_error = e;
                 self.stop_gateway(&mut st).await;
             }
-        }
         self.snapshot_gw(&st, cfg);
     }
 

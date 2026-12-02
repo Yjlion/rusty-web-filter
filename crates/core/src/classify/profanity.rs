@@ -123,7 +123,7 @@ fn make_entry(lang: &'static str, line: &str) -> Option<Entry> {
         return None;
     }
     if has_unspaced(&text) {
-        return long_enough_unspaced(&text).then(|| Entry { lang, text, unspaced: true, latin: false });
+        return long_enough_unspaced(&text).then_some(Entry { lang, text, unspaced: true, latin: false });
     }
     let toks = tokenize(&text);
     // "13." would mask every 13 on the page.

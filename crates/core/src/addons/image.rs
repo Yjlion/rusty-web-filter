@@ -83,9 +83,7 @@ fn decode_inline(uri: &[u8]) -> Option<Vec<u8>> {
 
 /// Rewrite NSFW inline images in a text body; None when nothing changed.
 pub fn filter_inline(body: &[u8], cfg: &ImageClassifierConfig) -> Option<Vec<u8>> {
-    if memchr_find(body, b"data:image").is_none() {
-        return None;
-    }
+    memchr_find(body, b"data:image")?;
     let mut out = Vec::with_capacity(body.len());
     let mut last = 0;
     let mut modified = false;

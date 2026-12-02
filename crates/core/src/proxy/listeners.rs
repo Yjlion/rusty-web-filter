@@ -16,11 +16,8 @@ use crate::models::ListenSpec;
 
 /// Modes this build serves; others are skipped with a warning.
 pub fn served_mode(mode: &str) -> bool {
-    match mode {
-        "regular" | "socks4" | "socks5" | "icap" => true,
-        "transparent" => cfg!(any(target_os = "linux", target_os = "android")),
-        _ => false,
-    }
+    matches!(mode, "regular" | "socks4" | "socks5" | "icap")
+        || (mode == "transparent" && cfg!(any(target_os = "linux", target_os = "android")))
 }
 
 #[derive(Debug, Clone)]

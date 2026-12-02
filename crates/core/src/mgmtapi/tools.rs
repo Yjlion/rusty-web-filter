@@ -120,10 +120,10 @@ pub async fn scan(body: Bytes) -> Response {
 }
 
 static YT_VIDEO: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?-u)(?:youtube\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/)|youtu\.be/)([\w-]{11})").unwrap());
-static YT_CHANNEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u)youtube\.com/channel/(UC[\w-]{22})").unwrap());
-static YT_HANDLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u)youtube\.com/(@[\w.\-]+)").unwrap());
-static YT_CUSTOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?-u)youtube\.com/(?:c|user)/([\w.\-]+)").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:youtube\.com/(?:watch\?(?:.*&)?v=|embed/|shorts/)|youtu\.be/)([A-Za-z0-9_-]{11})").unwrap());
+static YT_CHANNEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"youtube\.com/channel/(UC[A-Za-z0-9_-]{22})").unwrap());
+static YT_HANDLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"youtube\.com/(@[A-Za-z0-9_.\-]+)").unwrap());
+static YT_CUSTOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"youtube\.com/(?:c|user)/([A-Za-z0-9_.\-]+)").unwrap());
 
 #[derive(Deserialize, Default)]
 pub struct UrlReq {
@@ -326,4 +326,20 @@ pub async fn policy_simulate(State(s): S, body: Bytes) -> Response {
     r["action"] = json!(action);
     r["decisions"] = json!(decisions);
     json_response(StatusCode::OK, r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn youtube_url_patterns() {
+        let cap = |re: &Regex, s: &str| re.captures(s).map(|c| c[1].to_string());
+        assert_eq!(cap(&YT_VIDEO, "https://www.youtube.com/watch?feature=x&v=dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(cap(&YT_VIDEO, "https://youtu.be/dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
+        assert_eq!(cap(&YT_CHANNEL, "https://youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa").as_deref(), Some("UCaaaaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(cap(&YT_HANDLE, "https://www.youtube.com/@some.one").as_deref(), Some("@some.one"));
+        assert!(cap(&YT_CUSTOM, "https://www.youtube.com/user/foo").is_some());
+        assert!(IMG_SRC.is_match("<img alt=x src='a.png'>"));
+    }
 }

@@ -22,15 +22,15 @@ macro_rules! re {
         static $name: LazyLock<Regex> = LazyLock::new(|| Regex::new($pat).unwrap());
     };
 }
-re!(CHANNEL_ID, r#"(?-u)"channelId":"(UC[\w-]{22})""#);
+re!(CHANNEL_ID, r#""channelId":"(UC[A-Za-z0-9_-]{22})""#);
 re!(AUTHOR, r#""author":"((?:[^"\\]|\\.)*)""#);
-re!(HANDLE, r#"(?-u)"canonicalBaseUrl":"/(@[\w.\-]+)""#);
+re!(HANDLE, r#""canonicalBaseUrl":"/(@[A-Za-z0-9_.\-]+)""#);
 re!(YT_INITIAL_DATA, r#"(?:var\s+ytInitialData|window\["ytInitialData"\])\s*="#);
-re!(OWNER_HANDLE, r"(?-u)/(@[\w.\-]+)");
-re!(EXTERNAL_ID, r#"(?-u)"externalId":"(UC[\w-]{22})""#);
-re!(VANITY, r#"(?-u)"vanityChannelUrl":"https?://(?:www\.)?youtube\.com/(@[\w.\-]+)""#);
+re!(OWNER_HANDLE, r"/(@[A-Za-z0-9_.\-]+)");
+re!(EXTERNAL_ID, r#""externalId":"(UC[A-Za-z0-9_-]{22})""#);
+re!(VANITY, r#""vanityChannelUrl":"https?://(?:www\.)?youtube\.com/(@[A-Za-z0-9_.\-]+)""#);
 re!(CHANNEL_TITLE, r#""channelMetadataRenderer":\{"title":"((?:[^"\\]|\\.)*)""#);
-re!(CHANNEL_PATH, r"(?-u)^/(?:(channel)/(UC[\w-]{22})|(@[\w.\-]+)|(?:c|user)/[\w.\-]+)/?");
+re!(CHANNEL_PATH, r"^/(?:(channel)/(UC[A-Za-z0-9_-]{22})|(@[A-Za-z0-9_.\-]+)|(?:c|user)/[A-Za-z0-9_.\-]+)/?");
 
 fn in_scope(host: &str, cfg: &YouTubeConfig) -> bool {
     let under = |l: &[String]| l.iter().any(|d| host == d || host.ends_with(&format!(".{d}")));
@@ -115,7 +115,7 @@ pub fn strip_comments(data: &mut Value) -> bool {
 
 pub fn strip_sidebar(data: &mut Value) -> bool {
     let Some(Value::Object(two)) = data.pointer_mut("/contents/twoColumnWatchNextResults") else { return false };
-    ["secondaryResults", "autoplay", "playlist"].iter().fold(false, |c, k| two.remove(*k).is_some() || c)
+    ["secondaryResults", "autoplay", "playlist"].iter().filter(|k| two.remove(**k).is_some()).count() > 0
 }
 
 fn strip_next(data: &mut Value, cfg: &YouTubeConfig) -> bool {

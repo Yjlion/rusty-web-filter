@@ -3,6 +3,8 @@
 //! The binary crate (`webfilter`) is a thin CLI over this library, so other
 //! front-ends (e.g. a future Android binding) can embed the same engine.
 
+#![allow(clippy::type_complexity)]
+
 pub mod adblock;
 pub mod addons;
 pub mod app;
