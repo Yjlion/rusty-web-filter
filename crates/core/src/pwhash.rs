@@ -1,7 +1,7 @@
 //! PBKDF2-SHA256 password hashes in the `pbkdf2_sha256$<iters>$<salt>$<hash>`
 //! format used by the original project (compatible with existing settings).
 
-use rand::RngCore;
+use rand::Rng;
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
