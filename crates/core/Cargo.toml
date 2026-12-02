@@ -1,0 +1,25 @@
+[package]
+name = "webfilter-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "webfilter_core"
+path = "src/lib.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+chrono = "0.4.45"
+hex = "0.4.3"
+hmac = "0.13.0"
+pbkdf2 = "0.13.0"
+rand = "0.10.4"
+regex = "1.13.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.3"
+subtle = "2.6.1"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tracing = "0.1.44"

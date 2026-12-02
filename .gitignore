@@ -1,0 +1,10 @@
+/target
+/config/settings.json
+/config/managed.json
+/policies/*.json
+/certs/
+/logs/
+/categories/
+/adblock/
+/data/
+/bin/
