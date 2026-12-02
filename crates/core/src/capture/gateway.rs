@@ -154,7 +154,10 @@ impl SysctlSaver {
 pub fn apply_sysctls(s: &mut SysctlSaver, cfg: &GatewayConfig) -> Result<(), String> {
     if cfg.ip_forward {
         s.set("net.ipv4.ip_forward", "1")?;
-        s.set("net.ipv6.conf.all.forwarding", "1")?;
+        // IPv6 forwarding is best effort: v6 may be disabled or read-only.
+        if let Err(e) = s.set("net.ipv6.conf.all.forwarding", "1") {
+            tracing::warn!("gateway: {e}; IPv6 clients will not be routed");
+        }
     }
     // Without this the kernel tells clients to route around the gateway.
     for iface in ["all", cfg.interface.as_str()] {

@@ -13,16 +13,14 @@ use super::engine::{ConnInfo, Engine};
 use super::redirected::serve_redirected;
 
 /// The destination the client dialled before netfilter redirected it.
+/// IPv4 clients on a dual-stack listener appear v4-mapped, so the IPv4
+/// option is tried first and the IPv6 one second.
 pub fn original_dst(s: &TcpStream) -> std::io::Result<SocketAddr> {
     let fd = s.as_raw_fd();
-    let is_v6 = s.local_addr()?.is_ipv6();
     unsafe {
-        if !is_v6 {
-            let mut addr: libc::sockaddr_in = std::mem::zeroed();
-            let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
-            if libc::getsockopt(fd, libc::SOL_IP, libc::SO_ORIGINAL_DST, &mut addr as *mut _ as *mut _, &mut len) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
+        let mut addr: libc::sockaddr_in = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
+        if libc::getsockopt(fd, libc::SOL_IP, libc::SO_ORIGINAL_DST, &mut addr as *mut _ as *mut _, &mut len) == 0 {
             let ip = Ipv4Addr::from(u32::from_be(addr.sin_addr.s_addr));
             return Ok(SocketAddr::new(IpAddr::V4(ip), u16::from_be(addr.sin_port)));
         }
@@ -43,7 +41,8 @@ pub async fn serve(engine: Arc<Engine>, stream: TcpStream, conn: ConnInfo) {
         Err(e) => return tracing::debug!("transparent: no original destination: {e}"),
     };
     // A connection straight to the listener (not redirected) would loop.
-    if Some(dst) == conn.local {
+    let local = conn.local.map(|l| SocketAddr::new(crate::state::parse_client_ip(&l.ip().to_string()).unwrap_or(l.ip()), l.port()));
+    if Some(dst) == local {
         return;
     }
     serve_redirected(engine, stream, conn, dst).await

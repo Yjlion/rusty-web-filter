@@ -112,7 +112,12 @@ impl CaptureManager {
             // Mark our own sockets first so they never loop into the TUN.
             crate::proxy::upstream::set_egress_mark(routes::MARK);
             for c in routes::setup_commands(&dev, &cfg.bypass_cidrs, cfg.ipv6) {
-                routes::run(&c)?;
+                match routes::run(&c) {
+                    Ok(()) => {}
+                    // IPv6 may be disabled on this host: capture IPv4 anyway.
+                    Err(e) if c.get(1).is_some_and(|f| f == "-6") => tracing::warn!("tun: IPv6 capture unavailable: {e}"),
+                    Err(e) => return Err(e),
+                }
             }
             st.routes = true;
         }
