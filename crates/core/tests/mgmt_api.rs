@@ -167,11 +167,85 @@ async fn broken_policy_file_does_not_disable_filtering() {
     std::fs::write(h.path("policies/kids.json"), "{ not json").unwrap();
     h.rt.reload_policies();
     assert_eq!(h.rt.get_policy("10.1.1.1").unwrap().name, "kids");
+    // QA v0.1.2 F2: every admin view shows the policy that is enforced.
+    let l: Value = c.get(format!("{base}/api/policies")).send().await.unwrap().json().await.unwrap();
+    let kid = l.as_array().unwrap().iter().find(|p| p["name"] == "kids").expect("kids listed");
+    assert!(kid["load_error"].as_str().is_some_and(|e| !e.is_empty()), "{kid}");
+    let r = c.get(format!("{base}/api/policies/kids")).send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let kid: Value = r.json().await.unwrap();
+    assert_eq!(kid["source_ips"][0], "10.0.0.0/8");
+    assert!(kid["load_error"].is_string());
+    let sim: Value = c
+        .post(format!("{base}/api/tools/policy-simulate"))
+        .json(&json!({"client_ip": "10.1.1.1", "url": "http://example.com/"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(sim["policy"], "kids", "{sim}");
+    assert!(sim["policy_load_error"].is_string(), "{sim}");
+    // A file that never parsed is not enforced: 422, not 500.
+    std::fs::write(h.path("policies/never.json"), "{").unwrap();
+    assert_eq!(c.get(format!("{base}/api/policies/never")).send().await.unwrap().status(), 422);
+    std::fs::remove_file(h.path("policies/never.json")).unwrap();
     // Edits through the API still apply while a file is broken.
     let mut teen = Policy::named("teen");
     teen.source_ips = vec!["10.9.9.9".into()];
     assert_eq!(c.post(format!("{base}/api/policies")).json(&teen).send().await.unwrap().status(), 201);
     assert_eq!(h.rt.get_policy("10.9.9.9").unwrap().name, "teen");
+
+    // Restore without "kids" removes the broken file and its enforcement.
+    let mut backup: Value = c.get(format!("{base}/api/backup")).send().await.unwrap().json().await.unwrap();
+    assert!(backup["policies"].as_array().unwrap().iter().any(|p| p["name"] == "kids"), "backup has the enforced set");
+    let keep: Vec<Value> = backup["policies"].as_array().unwrap().iter().filter(|p| p["name"] != "kids").cloned().collect();
+    backup["policies"] = json!(keep);
+    assert_eq!(c.post(format!("{base}/api/backup/restore")).json(&backup).send().await.unwrap().status(), 200);
+    assert!(!h.path("policies/kids.json").exists());
+    assert_ne!(h.rt.get_policy("10.1.1.1").map(|p| p.name.clone()).as_deref(), Some("kids"));
+    assert!(h.rt.policy_errors().iter().all(|e| e.file != "kids.json"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_rebinding_host_is_refused() {
+    // QA v0.1.2 F1: with sign-in off, a page rebound to 127.0.0.1 could read
+    // the CA key; only names that cannot be rebound are served.
+    let h = Harness::new(vec![Policy::named("default")]).await;
+    let (_m, base) = start(&h).await;
+    let port = base.rsplit(':').next().unwrap().to_string();
+    let c = client();
+    let evil = format!("attacker.example:{port}");
+    for path in ["/api/certs/export", "/api/backup?include_secrets=1", "/", "/api/settings"] {
+        let r = c.get(format!("{base}{path}")).header("host", &evil).send().await.unwrap();
+        assert_eq!(r.status(), 421, "{path}");
+    }
+    let before = h.rt.settings().log_retention_days;
+    let r = c
+        .put(format!("{base}/api/settings"))
+        .header("host", format!("evil.com:{port}"))
+        .header("origin", format!("http://evil.com:{port}"))
+        .json(&json!({"log_retention_days": before + 1}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 421);
+    assert_eq!(h.rt.settings().log_retention_days, before);
+
+    for host in [format!("localhost:{port}"), format!("127.0.0.1:{port}"), format!("[::1]:{port}")] {
+        let r = c.get(format!("{base}/api/certs/export")).header("host", &host).send().await.unwrap();
+        assert_eq!(r.status(), 200, "{host}");
+    }
+    // WPAD clients ask by name; the PAC file and the public CA cert stay open.
+    assert_eq!(c.get(format!("{base}/wpad.dat")).header("host", "wpad.lan").send().await.unwrap().status(), 200);
+    assert_eq!(c.get(format!("{base}/api/ca-cert")).header("host", "wpad.lan").send().await.unwrap().status(), 200);
+
+    // With sign-in on, the cookie is bound to the real host: names are allowed
+    // (behind a proxy, for example) and sign-in does the gatekeeping.
+    c.put(format!("{base}/api/settings")).json(&json!({"new_password": "pw", "auth_enabled": true})).send().await.unwrap();
+    let r = c.get(format!("{base}/api/certs/export")).header("host", &evil).send().await.unwrap();
+    assert_eq!(r.status(), 401);
 }
 
 #[tokio::test(flavor = "multi_thread")]

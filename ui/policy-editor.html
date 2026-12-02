@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="doc.editor">Policy Editor — WebFilter Proxy</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="tailwind.css" />
   <link rel="stylesheet" href="theme.css" />
   <script src="chrome.js"></script>
@@ -82,6 +83,11 @@
         <div x-show="alert" x-cloak class="mb-4 px-4 py-3 rounded-lg text-sm"
              :class="alertType === 'error' ? 'bg-red-50 text-red-700 border border-red-200' : 'bg-green-50 text-green-700 border border-green-200'"
              x-text="alert"></div>
+
+        <div x-show="loadError" x-cloak role="alert" class="mb-4 px-4 py-3 rounded-lg text-sm bg-amber-50 text-amber-800 border border-amber-200">
+          <span data-i18n="ed.brokenFile">This policy's file no longer loads, so its last good version (shown here) is still being enforced. Saving writes this version back and repairs the file. Error:</span>
+          <span class="font-mono text-xs" x-text="loadError"></span>
+        </div>
 
         <!-- Basic info -->
         <div class="section">
@@ -784,6 +790,7 @@
         censorWordsText: '',
         censorLangsText: '',
         alert: '',
+        loadError: '',
         alertType: 'success',
         ipInput: '',
         ipError: '',
@@ -895,8 +902,14 @@
           if (!isNew && editName) {
             try {
               const res = await fetch(`/api/policies/${encodeURIComponent(editName)}`);
+              if (!res.ok && res.status !== 404) {
+                const body = await res.json().catch(() => ({}));
+                this.loadError = body.detail || res.statusText;
+              }
               if (res.ok) {
                 this.policy = await res.json();
+                this.loadError = this.policy.load_error || '';
+                delete this.policy.load_error;
                 // Backfill fields that older policy files may lack.
                 this.policy.source_macs = this.policy.source_macs || [];
                 this.policy.schedule = this.policy.schedule || { enabled: false, active_windows: [] };

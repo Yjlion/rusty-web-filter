@@ -329,10 +329,10 @@ pub async fn policy_simulate(State(s): S, body: Bytes) -> Response {
     if ip.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "client_ip is required");
     }
-    let policies = match s.rt.policy_store().list() {
-        Ok(p) => p,
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-    };
+    // The enforced set (not the disk): a broken file keeps its last good
+    // version in force, and the simulator must say so.
+    let entries = s.rt.policy_entries();
+    let policies: Vec<crate::models::Policy> = entries.iter().map(|e| (*e.policy).clone()).collect();
     let now = chrono::Local::now();
     let mac_override = crate::macutil::normalize(&p.client_mac);
     let lookup = move |ip: &str| mac_override.clone().unwrap_or_else(|| crate::neighbors::lookup(ip));
@@ -351,6 +351,9 @@ pub async fn policy_simulate(State(s): S, body: Bytes) -> Response {
     };
     let policy = &policies[idx];
     r["policy"] = json!(policy.name);
+    if let Some(err) = &entries[idx].load_error {
+        r["policy_load_error"] = json!(err);
+    }
     let (decisions, action) = simulate_url(&s, policy, p.url.trim());
     r["action"] = json!(action);
     r["decisions"] = json!(decisions);

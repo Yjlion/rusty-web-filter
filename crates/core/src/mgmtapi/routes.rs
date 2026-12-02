@@ -218,18 +218,23 @@ fn audit(s: &MgmtServer, action: &str, name: &str, old: &str, addr: &SocketAddr)
     });
 }
 
+/// The enforced policy set (a policy whose file broke shows its last good
+/// version with `load_error`), so the list matches what clients get.
 pub async fn list_policies(State(s): S) -> Response {
-    match s.rt.policy_store().list() {
-        Ok(l) => json_response(StatusCode::OK, l),
-        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-    }
+    let l: Vec<Value> = s.rt.policy_entries().iter().map(|e| e.to_json()).collect();
+    json_response(StatusCode::OK, l)
 }
 
 pub async fn get_policy(State(s): S, Path(name): Path<String>) -> Response {
+    let file = format!("{}.json", crate::config::safe_name(&name));
+    if let Some(e) = s.rt.policy_entries().into_iter().find(|e| e.file == file) {
+        return json_response(StatusCode::OK, e.to_json());
+    }
+    // Not enforced: either absent, or a file that has never parsed.
     match s.rt.policy_store().get(&name) {
         Ok(p) => json_response(StatusCode::OK, p),
         Err(PolicyStoreError::NotFound) => json_error(StatusCode::NOT_FOUND, format!("Policy '{name}' not found")),
-        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, format!("Policy file {file} is broken and not in use: {e:#}")),
     }
 }
 
@@ -538,7 +543,8 @@ pub async fn backup(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, Que
             m.remove(*f);
         }
     }
-    let policies = s.rt.policy_store().list().unwrap_or_default();
+    // What is enforced: a broken file contributes its last good version.
+    let policies: Vec<Policy> = s.rt.policies().iter().map(|p| (**p).clone()).collect();
     let doc = json!({"format": "webfilter-backup", "version": 1, "created": chrono::Utc::now().to_rfc3339(),
                      "secrets_included": with_secrets, "settings": settings, "policies": policies});
     let mut r = json_response(StatusCode::OK, doc);
@@ -616,12 +622,14 @@ pub async fn restore(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, bo
     // Restore means "make it like the backup": drop policies it lacks.
     if replace_policies {
         let keep: std::collections::HashSet<String> = policies.iter().map(|p| crate::config::safe_name(&p.name)).collect();
-        for p in store.list().unwrap_or_default() {
-            if !keep.contains(&crate::config::safe_name(&p.name)) {
-                if let Err(e) = store.delete(&p.name) {
+        // Every file, including ones that do not parse (their last good
+        // version would otherwise stay enforced and invisible).
+        for stem in store.file_stems().unwrap_or_default() {
+            if !keep.contains(&stem) {
+                if let Err(e) = store.delete(&stem) {
                     return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}"));
                 }
-                audit(&s, "deleted", &p.name, "", &addr);
+                audit(&s, "deleted", &stem, "", &addr);
             }
         }
     }

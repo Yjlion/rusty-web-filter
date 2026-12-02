@@ -87,6 +87,11 @@ impl PolicyStore {
         Ok(self.load_all()?.0.into_iter().map(|l| l.policy).collect())
     }
 
+    /// File stems of every policy file, whether it parses or not.
+    pub fn file_stems(&self) -> Result<Vec<String>> {
+        Ok(self.files()?.iter().filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).collect())
+    }
+
     fn load_file(path: &Path) -> Result<Policy> {
         let data = std::fs::read(path).with_context(|| format!("read policy {}", path.display()))?;
         Policy::from_json(&data).with_context(|| format!("parse policy {}", path.display()))

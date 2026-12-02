@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="doc.policies">Policies — WebFilter Proxy</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="tailwind.css" />
   <link rel="stylesheet" href="theme.css" />
   <script src="chrome.js"></script>
@@ -114,6 +115,7 @@
                     </td>
                     <td class="px-6 py-3">
                       <div class="flex flex-wrap gap-1">
+                        <template x-if="policy.load_error"><span class="badge bg-red-100 text-red-700" :title="$t('pol.brokenFileTitle') + ' ' + policy.load_error" x-text="$t('pol.brokenFile')"></span></template>
                         <template x-if="policy.inactive"><span class="badge bg-gray-200 text-gray-600" data-i18n="pol.inactive">Inactive</span></template>
                         <template x-if="policy.schedule && policy.schedule.enabled"><span class="badge bg-indigo-100 text-indigo-700" data-i18n="pol.scheduled">Scheduled</span></template>
                         <template x-if="policy.url_filter.enabled"><span class="badge bg-blue-100 text-blue-700">URL</span></template>

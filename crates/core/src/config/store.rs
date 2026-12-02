@@ -14,11 +14,27 @@ pub fn load_settings(path: &Path) -> Result<GlobalSettings> {
         Err(e) => return Err(e).with_context(|| format!("read settings {}", path.display())),
     };
     let mut s = GlobalSettings::from_json(&data).with_context(|| format!("parse settings {}", path.display()))?;
-    // Files written before the adblock block existed would otherwise get the
-    // CWD-relative "./adblock"; root it beside the other runtime dirs.
+    // A runtime dir the file does not set would otherwise default to a
+    // CWD-relative path ("./certs" ...); root it beside the config instead.
+    // Values the file does set are kept as written.
     let v: serde_json::Value = serde_json::from_slice(&data).unwrap_or_default();
+    let boot = bootstrap_settings(path);
+    let missing = |k: &str| v.get(k).is_none();
+    if missing("cert_dir") {
+        s.cert_dir = boot.cert_dir;
+    }
+    if missing("policies_dir") {
+        s.policies_dir = boot.policies_dir;
+    }
+    if missing("categories_dir") {
+        s.categories_dir = boot.categories_dir;
+    }
+    // A legacy `blocks_log_path` already placed the logs (see GlobalSettings).
+    if missing("logs_dir") && missing("blocks_log_path") {
+        s.logs_dir = boot.logs_dir;
+    }
     if v.get("adblock").and_then(|a| a.get("dir")).is_none() {
-        s.adblock.dir = bootstrap_settings(path).adblock.dir;
+        s.adblock.dir = boot.adblock.dir;
     }
     Ok(s)
 }
@@ -75,4 +91,24 @@ pub fn bootstrap_runtime_files(settings_path: &Path) -> Result<()> {
         store.write(&Policy::named("default")).context("bootstrap default policy")?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_dirs_are_rooted_beside_the_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config").join("settings.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, r#"{"proxy_port": 18080, "logs_dir": "rel/logs"}"#).unwrap();
+        let s = load_settings(&path).unwrap();
+        let root = runtime_root(&path);
+        assert_eq!(Path::new(&s.cert_dir), root.join("certs"));
+        assert_eq!(Path::new(&s.policies_dir), root.join("policies"));
+        assert_eq!(Path::new(&s.categories_dir), root.join("categories"));
+        assert_eq!(Path::new(&s.adblock.dir), root.join("adblock"));
+        assert_eq!(s.logs_dir, "rel/logs", "explicit values are kept");
+    }
 }

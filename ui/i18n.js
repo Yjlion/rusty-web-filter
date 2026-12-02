@@ -182,6 +182,9 @@
       "pol.none": 'No policies yet. <a href="policy-editor.html?action=new" class="text-blue-600 hover:underline">Create your first policy</a>.',
       "pol.confirmDelete": 'Delete policy "{name}"?',
       "pol.inactive": "Inactive",
+      "pol.brokenFile": "File broken",
+      "pol.brokenFileTitle": "This policy's file no longer loads; its last good version is still enforced. Open and save it to repair the file.",
+      "ed.brokenFile": "This policy's file no longer loads, so its last good version (shown here) is still being enforced. Saving writes this version back and repairs the file. Error:",
       "pol.scheduled": "Scheduled",
 
       "logs.title": "Logs",
@@ -2126,6 +2129,7 @@
     applyI18n(document);
     buildSelects();
     injectVersion();
-    syncFromServer();
+    // The login page is unauthenticated: settings would only answer 401.
+    if (!/\/login\.html$/.test(location.pathname)) syncFromServer();
   });
 })();

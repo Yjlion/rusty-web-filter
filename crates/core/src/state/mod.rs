@@ -54,6 +54,26 @@ pub fn categories_referenced<P: AsRef<Policy>>(policies: &[P]) -> Vec<String> {
 
 pub type MacLookup = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
+/// One enforced policy (see [`Runtime::policy_entries`]).
+#[derive(Debug, Clone)]
+pub struct PolicyEntry {
+    pub file: String,
+    pub policy: Arc<Policy>,
+    /// Set when the file no longer parses and this is its last good version.
+    pub load_error: Option<String>,
+}
+
+impl PolicyEntry {
+    /// The policy as the API serves it, plus `load_error` when broken.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(&*self.policy).unwrap_or_default();
+        if let (Some(e), serde_json::Value::Object(m)) = (&self.load_error, &mut v) {
+            m.insert("load_error".into(), serde_json::Value::String(e.clone()));
+        }
+        v
+    }
+}
+
 /// Shared state every front-end and addon reads.
 pub struct Runtime {
     pub settings_path: PathBuf,
@@ -202,6 +222,24 @@ impl Runtime {
     /// Policy files that failed to load on the last reload.
     pub fn policy_errors(&self) -> Vec<PolicyLoadError> {
         self.policy_errors.read().clone()
+    }
+
+    /// The enforced policy set with each entry's source file and, when that
+    /// file is currently broken, the parse error (the entry is then its last
+    /// good version). Admin views read this, not the disk, so they show what
+    /// is actually applied.
+    pub fn policy_entries(&self) -> Vec<PolicyEntry> {
+        let files = self.policy_files.lock().clone();
+        let policies = self.policies();
+        let errors = self.policy_errors();
+        files
+            .into_iter()
+            .zip(policies.iter().cloned())
+            .map(|(file, policy)| {
+                let load_error = errors.iter().find(|e| e.file == file).map(|e| e.error.clone());
+                PolicyEntry { file, policy, load_error }
+            })
+            .collect()
     }
 
     /// Bumped on every policy reload (the ICAP ISTag).
