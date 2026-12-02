@@ -256,8 +256,8 @@ fn simulate_url(s: &MgmtServer, p: &Policy, raw: &str) -> (Vec<Value>, &'static 
         Ok(_) => return (vec![decision("input", "invalid", "missing host")], "invalid"),
         Err(e) => return (vec![decision("input", "invalid", &e.to_string())], "invalid"),
     };
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let url = parsed.to_string();
+    let host = crate::proxy::matching::normalize_host(parsed.host_str().unwrap_or(""));
+    let url = crate::proxy::matching::canonical_url(&parsed);
     if p.mitm.mode == MitmMode::Include && !p.mitm.sites.iter().any(|pat| url_matches(&host, &url, pat)) {
         return (
             vec![decision(
@@ -336,7 +336,9 @@ pub async fn policy_simulate(State(s): S, body: Bytes) -> Response {
     let now = chrono::Local::now();
     let mac_override = crate::macutil::normalize(&p.client_mac);
     let lookup = move |ip: &str| mac_override.clone().unwrap_or_else(|| crate::neighbors::lookup(ip));
-    let m = tokio::task::block_in_place(|| crate::state::match_policy(&policies, &ip, now.naive_local(), Some(&lookup)));
+    let m = tokio::task::block_in_place(|| {
+        crate::state::match_policy(&policies, &ip, now.naive_local(), Some(&lookup), s.rt.settings().default_policy.as_deref())
+    });
     let note = if m.inactive_policies.is_empty() {
         "all matching policies with schedules are active or unscheduled"
     } else {

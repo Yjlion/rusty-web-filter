@@ -15,10 +15,42 @@ use tokio::sync::watch;
 
 use crate::categories::CategoryStore;
 use crate::certs::{Ca, LeafIssuer};
-use crate::config::{PolicyStore, load_settings};
+use crate::config::{PolicyLoadError, PolicyStore, load_settings};
 use crate::logstore::LogStore;
 use crate::models::{GlobalSettings, MitmMode, Policy};
 use crate::settingsvc;
+
+/// Adblock lists that active, adblock-enabled policies use (the defaults
+/// when a policy names none), in first-use order.
+pub fn adblock_lists_referenced<P: AsRef<Policy>>(policies: &[P]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in policies.iter().map(AsRef::as_ref).filter(|p| !p.inactive && p.adblock.enabled) {
+        let lists = if p.adblock.lists.is_empty() {
+            crate::adblock::DEFAULT_LISTS.iter().map(|s| s.to_string()).collect()
+        } else {
+            p.adblock.lists.clone()
+        };
+        for l in lists {
+            if !out.contains(&l) {
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
+/// Categories that active policies allow or block, sorted.
+pub fn categories_referenced<P: AsRef<Policy>>(policies: &[P]) -> Vec<String> {
+    let mut out: Vec<String> = policies
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|p| !p.inactive)
+        .flat_map(|p| p.url_filter.category_actions.keys().cloned())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
 
 pub type MacLookup = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
@@ -28,6 +60,9 @@ pub struct Runtime {
     settings: ArcSwap<GlobalSettings>,
     settings_tx: watch::Sender<Arc<GlobalSettings>>,
     policies: ArcSwap<Vec<Arc<Policy>>>,
+    /// Source file of each entry in `policies` (same order).
+    policy_files: parking_lot::Mutex<Vec<String>>,
+    policy_errors: parking_lot::RwLock<Vec<PolicyLoadError>>,
     generation: AtomicU64,
     policy_store: PolicyStore,
     pub leaf_issuer: Arc<LeafIssuer>,
@@ -68,6 +103,8 @@ impl Runtime {
             settings: ArcSwap::new(s),
             settings_tx,
             policies: ArcSwap::new(Arc::new(vec![])),
+            policy_files: parking_lot::Mutex::new(vec![]),
+            policy_errors: parking_lot::RwLock::new(vec![]),
             generation: AtomicU64::new(0),
             leaf_issuer,
             logs,
@@ -130,16 +167,41 @@ impl Runtime {
         }
     }
 
-    /// Re-read every policies/*.json file.
+    /// Re-read every policies/*.json file. A file that fails to parse keeps
+    /// its last good version (if it had one) instead of disappearing, so a
+    /// half-saved or mistyped edit never switches filtering off.
     pub fn reload_policies(&self) {
-        match self.policy_store.list() {
-            Ok(list) => {
-                tracing::info!("policies: loaded {} from {}", list.len(), self.policy_store.dir.display());
-                self.policies.store(Arc::new(list.into_iter().map(Arc::new).collect()));
-                self.generation.fetch_add(1, Ordering::SeqCst);
+        let (loaded, errors) = match self.policy_store.load_all() {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("policies: reload failed, keeping current policies: {e:#}");
+                return;
             }
-            Err(e) => tracing::warn!("policies: reload failed: {e:#}"),
+        };
+        let mut files = self.policy_files.lock();
+        let previous: std::collections::HashMap<String, Arc<Policy>> =
+            files.iter().cloned().zip(self.policies().iter().cloned()).collect();
+        let mut entries: Vec<(String, Arc<Policy>)> = loaded.into_iter().map(|l| (l.file, Arc::new(l.policy))).collect();
+        for e in &errors {
+            match previous.get(&e.file) {
+                Some(old) => {
+                    tracing::warn!("policies: {} is invalid, keeping its last good version: {}", e.file, e.error);
+                    entries.push((e.file.clone(), old.clone()));
+                }
+                None => tracing::warn!("policies: {} is invalid and was skipped: {}", e.file, e.error),
+            }
         }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        tracing::info!("policies: loaded {} from {}", entries.len(), self.policy_store.dir.display());
+        *files = entries.iter().map(|(f, _)| f.clone()).collect();
+        self.policies.store(Arc::new(entries.into_iter().map(|(_, p)| p).collect()));
+        *self.policy_errors.write() = errors;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Policy files that failed to load on the last reload.
+    pub fn policy_errors(&self) -> Vec<PolicyLoadError> {
+        self.policy_errors.read().clone()
     }
 
     /// Bumped on every policy reload (the ICAP ISTag).
@@ -159,30 +221,15 @@ impl Runtime {
     pub fn match_policy_at(&self, client_ip: &str, now: chrono::NaiveDateTime) -> (PolicyMatch, Option<Arc<Policy>>) {
         let policies = self.policies();
         let lookup = self.mac_lookup.read().clone();
-        let m = match_policy(&policies, client_ip, now, Some(&*lookup));
+        let default = self.settings().default_policy.clone();
+        let m = match_policy(&policies, client_ip, now, Some(&*lookup), default.as_deref());
         let p = m.index().map(|i| policies[i].clone());
         (m, p)
     }
 
     /// Adblock list names referenced by active, adblock-enabled policies.
     pub fn adblock_lists_in_use(&self) -> Vec<String> {
-        let mut out: Vec<String> = vec![];
-        for p in self.policies().iter() {
-            if p.inactive || !p.adblock.enabled {
-                continue;
-            }
-            let lists = if p.adblock.lists.is_empty() {
-                crate::adblock::DEFAULT_LISTS.iter().map(|s| s.to_string()).collect()
-            } else {
-                p.adblock.lists.clone()
-            };
-            for l in lists {
-                if !out.contains(&l) {
-                    out.push(l);
-                }
-            }
-        }
-        out
+        adblock_lists_referenced(&self.policies())
     }
 
     /// Start the policy/settings directory watchers and background refreshers.

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -210,6 +210,73 @@ pub fn wireshark_manuf_to_tsv(manuf: &str) -> String {
     out
 }
 
+/// Where Wireshark publishes its MAC-vendor table.
+pub const DEFAULT_OUI_URL: &str = "https://www.wireshark.org/download/automated/data/manuf";
+const MAX_OUI_BYTES: usize = 32 << 20;
+
+/// The override table path for an `oui_path` setting ("" = default).
+pub fn oui_path(setting: &str) -> PathBuf {
+    PathBuf::from(if setting.trim().is_empty() { DEFAULT_OUI_PATH } else { setting.trim() })
+}
+
+/// State of the MAC-vendor table.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct OuiStatus {
+    pub path: PathBuf,
+    /// The override file exists and is used before the built-in table.
+    pub installed: bool,
+    /// Vendors in the override file (0 when not installed).
+    pub vendors: usize,
+    pub builtin_vendors: usize,
+    /// Override file modification time (RFC 3339, UTC).
+    pub updated: String,
+}
+
+pub fn oui_status(path: &Path) -> OuiStatus {
+    let md = std::fs::metadata(path).ok();
+    let vendors = md.as_ref().and_then(|_| std::fs::read_to_string(path).ok()).map(|s| parse_oui_tsv(&s).len()).unwrap_or(0);
+    let updated = md
+        .and_then(|m| m.modified().ok())
+        .map(|t| chrono::DateTime::<chrono::Utc>::from(t).format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_default();
+    OuiStatus { path: path.to_path_buf(), installed: !updated.is_empty(), vendors, builtin_vendors: builtin_oui().len(), updated }
+}
+
+/// Download Wireshark's `manuf` table from `url` (default
+/// [`DEFAULT_OUI_URL`]) and install it as the override at `path`.
+pub async fn download_oui(path: &Path, url: Option<&str>) -> Result<OuiStatus, String> {
+    let url = url.map(str::trim).filter(|u| !u.is_empty()).unwrap_or(DEFAULT_OUI_URL);
+    let (status, _, body) =
+        crate::proxy::upstream::fetch(http::Method::GET, url, &[], bytes::Bytes::new(), Duration::from_secs(120), MAX_OUI_BYTES)
+            .await
+            .map_err(|e| format!("download {url}: {e}"))?;
+    if !status.is_success() {
+        return Err(format!("download {url}: HTTP {}", status.as_u16()));
+    }
+    let tsv = wireshark_manuf_to_tsv(&String::from_utf8_lossy(&body));
+    let n = tsv.lines().count();
+    if n < 1000 {
+        return Err(format!("download {url}: table looks wrong ({n} entries)"));
+    }
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
+    crate::config::atomic_write(path, tsv.as_bytes()).map_err(|e| format!("write {}: {e}", path.display()))?;
+    OUI.lock().checked = None;
+    Ok(oui_status(path))
+}
+
+/// Remove the override (lookups fall back to the built-in table).
+pub fn delete_oui(path: &Path) -> Result<(), String> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("remove {}: {e}", path.display())),
+        _ => {
+            OUI.lock().checked = None;
+            Ok(())
+        }
+    }
+}
+
 struct OuiOverride {
     path: PathBuf,
     table: Option<HashMap<String, String>>,
@@ -222,7 +289,7 @@ static OUI: LazyLock<Mutex<OuiOverride>> =
 
 /// Point vendor lookups at an override table ("" = default path).
 pub fn configure_oui(path: &str) {
-    let p = PathBuf::from(if path.is_empty() { DEFAULT_OUI_PATH } else { path });
+    let p = oui_path(path);
     let mut o = OUI.lock();
     if o.path != p {
         *o = OuiOverride { path: p, table: None, mtime: None, checked: None };

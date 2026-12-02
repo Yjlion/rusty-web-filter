@@ -27,7 +27,7 @@ impl SettingsError {
     }
 }
 
-const SECRET_FIELDS: &[&str] = &["password_hash", "secret_key", "proxy_auth_password_hash"];
+pub const SECRET_FIELDS: &[&str] = &["password_hash", "secret_key", "proxy_auth_password_hash"];
 
 /// Shallow-overlay `body` (a partial settings object) over `cur` and validate.
 /// Secret fields are never accepted directly - only via `new_password` /
@@ -77,6 +77,12 @@ pub fn validate_settings(s: &GlobalSettings) -> Result<(), SettingsError> {
     }
     if s.proxy_auth_enabled && s.proxy_auth_password_hash.is_empty() {
         return Err(SettingsError::validation("Set a proxy auth password before enabling proxy authentication."));
+    }
+    if s.log_retention_days < 0 {
+        return Err(SettingsError::validation("log_retention_days must be 0 (keep forever) or more."));
+    }
+    for e in &s.proxy_listen {
+        crate::models::ListenSpec::validate_entry(e).map_err(|m| SettingsError::validation(format!("proxy_listen: {m}")))?;
     }
     crate::capture::validate_tun_config(&s.tun2socks).map_err(SettingsError::Validation)?;
     crate::capture::validate_gateway_config(&s.gateway, s.mgmt_port).map_err(SettingsError::Validation)?;

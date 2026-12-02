@@ -124,3 +124,66 @@ async fn proxy_auth_required() {
     let r = authed.get(format!("http://{origin}/")).send().await.unwrap();
     assert_eq!(r.text().await.unwrap(), "ok");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn proxy_auth_covers_https_tunnels() {
+    // QA H2: CONNECT was authorised, then the request inside the tunnel got
+    // 407 because the grant ended with the HTTP/1 connection.
+    let origin = https_origin(Arc::new(|_| text("secure ok"))).await;
+    let h = Harness::with_settings(vec![Policy::named("default")], |s| {
+        s.proxy_auth_enabled = true;
+        s.proxy_auth_username = "kid".into();
+        s.proxy_auth_password_hash = webfilter_core::pwhash::hash("pw");
+    })
+    .await;
+    for alpn in [&[&b"h2"[..], &b"http/1.1"[..]][..], &[&b"http/1.1"[..]][..]] {
+        let authed = h.client_opts(Some(h.proxy().basic_auth("kid", "pw")), alpn);
+        for path in ["/a", "/b"] {
+            let r = authed.get(format!("https://localhost:{}{path}", origin.port())).send().await.unwrap();
+            assert_eq!(r.status(), 200, "{alpn:?} {path}");
+            assert_eq!(r.text().await.unwrap(), "secure ok");
+        }
+    }
+    // Without credentials the CONNECT itself is refused.
+    assert!(h.client().get(format!("https://localhost:{}/", origin.port())).send().await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn block_list_covers_subdomains_trailing_dot_and_case() {
+    let mut p = Policy::named("default");
+    p.url_filter.enabled = true;
+    p.url_filter.block = vec!["Blocked.TEST".into()];
+    let h = Harness::new(vec![p]).await;
+    let c = h.client();
+    for url in ["http://blocked.test/", "http://www.blocked.test/x", "http://blocked.test./", "http://WWW.Blocked.Test./"] {
+        let t = c.get(url).send().await.unwrap().text().await.unwrap();
+        assert!(t.contains("Access Blocked"), "{url}: {t}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn truncated_inspected_body_is_an_error() {
+    // QA M5: an origin that cuts off a body being inspected must not turn
+    // into an empty 200.
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = l.accept().await.unwrap();
+            tokio::spawn(async move {
+                let mut buf = [0u8; 4096];
+                let _ = s.read(&mut buf).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5000\r\n\r\n<html><body>partial")
+                    .await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    let mut p = Policy::named("default");
+    p.text_classifier.enabled = true;
+    let h = Harness::new(vec![p]).await;
+    let r = h.client().get(format!("http://{origin}/")).send().await.unwrap();
+    assert_eq!(r.status(), 502, "{:?}", r.text().await);
+}

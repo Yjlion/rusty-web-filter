@@ -293,6 +293,9 @@ pub fn https_connector() -> HttpsConnector {
 
 pub type SharedClient = hyper_util::client::legacy::Client<HttpsConnector, crate::proxy::body::HttpBody>;
 
+/// Largest HTTP/2 header block accepted, upstream and from clients.
+pub const MAX_HEADER_LIST_SIZE: u32 = 256 * 1024;
+
 /// The process-wide pooled upstream client (h2 + HTTP/1.1).
 pub fn http_client() -> &'static SharedClient {
     static C: OnceLock<SharedClient> = OnceLock::new();
@@ -300,6 +303,9 @@ pub fn http_client() -> &'static SharedClient {
         hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
             .pool_idle_timeout(Duration::from_secs(90))
             .pool_max_idle_per_host(16)
+            // hyper's h2 default (16 KiB) rejects real sites' response
+            // headers (large CSP/cookie sets) with a 502.
+            .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
             .build(https_connector())
     })
 }

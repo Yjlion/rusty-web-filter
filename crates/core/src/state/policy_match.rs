@@ -1,4 +1,5 @@
-//! Client -> policy selection: MAC, exact IP, CIDR (longest prefix), catch-all.
+//! Client -> policy selection: MAC, exact IP, CIDR (longest prefix),
+//! catch-all (no source IPs and no source MACs), then `default_policy`.
 //! Within a tier an actively-scheduled policy outranks an unscheduled one;
 //! inactive and out-of-schedule policies are skipped entirely.
 
@@ -17,6 +18,8 @@ pub enum MatchTier {
     ExactIp,
     Cidr,
     CatchAll,
+    /// `default_policy` from the settings (nothing else matched).
+    Default,
 }
 
 /// Explains a policy selection (also used by the policy simulator).
@@ -61,6 +64,7 @@ pub fn match_policy<P: AsRef<Policy>>(
     client_ip: &str,
     now: NaiveDateTime,
     lookup_mac: Option<&dyn Fn(&str) -> String>,
+    default_policy: Option<&str>,
 ) -> PolicyMatch {
     let mut result = PolicyMatch {
         policy_index: -1,
@@ -141,10 +145,11 @@ pub fn match_policy<P: AsRef<Policy>>(
         return done(i, MatchTier::Cidr, src, &mac);
     }
 
-    // Tier 3: catch-all (no source_ips).
+    // Tier 3: catch-all (no source_ips and no source_macs: a MAC-only
+    // policy applies to that device alone).
     let (mut s, mut f) = (None, None);
     for (i, p) in policies.iter().map(AsRef::as_ref).enumerate() {
-        if !usable(p, now) || !p.source_ips.is_empty() {
+        if !usable(p, now) || !p.source_ips.is_empty() || !p.source_macs.is_empty() {
             continue;
         }
         let slot = if p.schedule.enabled { &mut s } else { &mut f };
@@ -152,6 +157,13 @@ pub fn match_policy<P: AsRef<Policy>>(
     }
     if let Some((i, _)) = pick(s, f) {
         return done(i, MatchTier::CatchAll, String::new(), &mac);
+    }
+
+    // Tier 4: the configured default policy.
+    if let Some(name) = default_policy.map(str::trim).filter(|n| !n.is_empty())
+        && let Some(i) = policies.iter().map(AsRef::as_ref).position(|p| p.name == name && usable(p, now))
+    {
+        return done(i, MatchTier::Default, String::new(), &mac);
     }
     result.inactive_policies = inactive;
     result
@@ -177,17 +189,17 @@ mod tests {
         let ps =
             vec![p("default", &[]), p("wide", &["10.0.0.0/8"]), p("narrow", &["10.1.0.0/16"]), p("exact", &["10.1.2.3"]), mac];
         let lookup = |ip: &str| if ip == "10.9.9.9" { "aa:bb:cc:dd:ee:ff".to_string() } else { String::new() };
-        let m = match_policy(&ps, "10.1.2.3", now(), Some(&lookup));
+        let m = match_policy(&ps, "10.1.2.3", now(), Some(&lookup), None);
         assert_eq!((m.policy_name.as_str(), m.tier), ("exact", MatchTier::ExactIp));
-        let m = match_policy(&ps, "10.1.5.5", now(), Some(&lookup));
+        let m = match_policy(&ps, "10.1.5.5", now(), Some(&lookup), None);
         assert_eq!((m.policy_name.as_str(), m.tier), ("narrow", MatchTier::Cidr));
-        let m = match_policy(&ps, "10.2.0.1", now(), Some(&lookup));
+        let m = match_policy(&ps, "10.2.0.1", now(), Some(&lookup), None);
         assert_eq!(m.policy_name, "wide");
-        let m = match_policy(&ps, "::ffff:10.9.9.9", now(), Some(&lookup));
+        let m = match_policy(&ps, "::ffff:10.9.9.9", now(), Some(&lookup), None);
         assert_eq!((m.policy_name.as_str(), m.tier), ("mac", MatchTier::Mac));
-        let m = match_policy(&ps, "192.168.0.1", now(), None);
+        let m = match_policy(&ps, "192.168.0.1", now(), None, None);
         assert_eq!((m.policy_name.as_str(), m.tier), ("default", MatchTier::CatchAll));
-        assert_eq!(match_policy(&ps, "garbage", now(), None).tier, MatchTier::None);
+        assert_eq!(match_policy(&ps, "garbage", now(), None, None).tier, MatchTier::None);
     }
 
     #[test]
@@ -200,10 +212,34 @@ mod tests {
         let mut off = p("off", &["1.2.3.4"]);
         off.inactive = true;
         let ps = vec![p("a-default", &[]), bedtime, off];
-        let m = match_policy(&ps, "1.2.3.4", now(), None);
+        let m = match_policy(&ps, "1.2.3.4", now(), None, None);
         assert_eq!(m.policy_name, "bedtime", "scheduled catch-all outranks unscheduled");
         assert_eq!(m.inactive_policies, vec!["off"]);
         let later = now() + chrono::Duration::hours(3);
-        assert_eq!(match_policy(&ps, "1.2.3.4", later, None).policy_name, "a-default");
+        assert_eq!(match_policy(&ps, "1.2.3.4", later, None, None).policy_name, "a-default");
+    }
+
+    #[test]
+    fn mac_only_is_not_catch_all() {
+        let mut phone = p("kids-phone", &[]);
+        phone.source_macs = vec!["aa:bb:cc:dd:ee:ff".into()];
+        let ps = vec![phone, p("default", &[])];
+        let m = match_policy(&ps, "10.1.2.3", now(), None, None);
+        assert_eq!((m.policy_name.as_str(), m.tier), ("default", MatchTier::CatchAll));
+        let lookup = |_: &str| "aa:bb:cc:dd:ee:ff".to_string();
+        let m = match_policy(&ps, "10.1.2.3", now(), Some(&lookup), None);
+        assert_eq!((m.policy_name.as_str(), m.tier), ("kids-phone", MatchTier::Mac));
+        // Without a catch-all nobody else gets the MAC-only policy.
+        let m = match_policy(&ps[..1], "127.0.0.1", now(), None, None);
+        assert_eq!(m.tier, MatchTier::None);
+    }
+
+    #[test]
+    fn default_policy_is_last_resort() {
+        let ps = vec![p("lan", &["10.0.0.0/8"]), p("strict", &["192.0.2.1"])];
+        let m = match_policy(&ps, "172.16.0.9", now(), None, Some("strict"));
+        assert_eq!((m.policy_name.as_str(), m.tier), ("strict", MatchTier::Default));
+        assert_eq!(match_policy(&ps, "10.0.0.9", now(), None, Some("strict")).policy_name, "lan");
+        assert_eq!(match_policy(&ps, "172.16.0.9", now(), None, Some("missing")).tier, MatchTier::None);
     }
 }

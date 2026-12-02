@@ -76,6 +76,26 @@ impl ListenSpec {
         spec
     }
 
+    /// Why `entry` cannot be bound as written, if it cannot.
+    pub fn validate_entry(entry: &str) -> Result<ListenSpec, String> {
+        let spec = ListenSpec::parse(entry);
+        if spec.mode == "tun" || spec.mode == "local" {
+            return Ok(spec);
+        }
+        // Port 0 is how parsing reports "no port"; an explicit ":0" (any
+        // free port) is fine.
+        if spec.port == 0 && !entry.trim().ends_with(":0") {
+            return Err(format!("{entry:?}: expected [mode@]host:port with a port from 0 to 65535"));
+        }
+        let host_ok = spec.host.is_empty()
+            || spec.host.parse::<std::net::IpAddr>().is_ok()
+            || spec.host.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
+        if !host_ok {
+            return Err(format!("{entry:?}: unknown listener mode or invalid host {:?}", spec.host));
+        }
+        Ok(spec)
+    }
+
     /// `host:port` suitable for binding (IPv6 bracketed, empty host = all).
     pub fn bind_addr(&self) -> String {
         let host = if self.host.is_empty() { "0.0.0.0" } else { &self.host };
@@ -93,6 +113,23 @@ impl ListenSpec {
             (m, true) => format!("tls+{m}@{addr}"),
             (m, false) => format!("{m}@{addr}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod validate_tests {
+    use super::*;
+
+    #[test]
+    fn entries() {
+        assert!(ListenSpec::validate_entry("0.0.0.0:8080").is_ok());
+        assert!(ListenSpec::validate_entry("socks5@127.0.0.1:1080").is_ok());
+        assert!(ListenSpec::validate_entry("[::1]:3128").is_ok());
+        assert!(ListenSpec::validate_entry("tun").is_ok());
+        assert!(ListenSpec::validate_entry("127.0.0.1:0").is_ok());
+        assert!(ListenSpec::validate_entry("nonsense").is_err());
+        assert!(ListenSpec::validate_entry("bogus@1.2.3.4:80").is_err());
+        assert!(ListenSpec::validate_entry("1.2.3.4:99999").is_err());
     }
 }
 

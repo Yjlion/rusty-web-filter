@@ -43,10 +43,18 @@ pub fn runtime_root(settings_path: &Path) -> PathBuf {
 }
 
 /// First-run settings with absolute runtime directories beside the config dir.
+/// `WEBFILTER_MGMT_HOST` sets the first-run management address (containers,
+/// where the UI must listen on the container's interface).
 pub fn bootstrap_settings(settings_path: &Path) -> GlobalSettings {
     let root = runtime_root(settings_path);
     let p = |n: &str| root.join(n).to_string_lossy().into_owned();
+    let mgmt_host = std::env::var("WEBFILTER_MGMT_HOST")
+        .ok()
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| crate::models::DEFAULT_MGMT_HOST.into());
     GlobalSettings {
+        mgmt_host,
         cert_dir: p("certs"),
         policies_dir: p("policies"),
         categories_dir: p("categories"),

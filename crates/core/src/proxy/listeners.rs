@@ -174,6 +174,7 @@ async fn dispatch(engine: Arc<Engine>, stream: TcpStream, peer: SocketAddr, spec
         local,
         conn_id: engine.next_conn_id(),
         mode: label,
+        auth_lease: None,
     };
     if spec.tls {
         // TLS-wrapped listener: present a CA-minted leaf for the address the

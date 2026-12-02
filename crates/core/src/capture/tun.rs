@@ -107,8 +107,13 @@ pub fn start(engine: Arc<Engine>, s: &TunSettings) -> Result<(String, tokio::tas
             match s {
                 ipstack::IpStackStream::Tcp(tcp) => {
                     let dst = tcp.peer_addr();
-                    let conn =
-                        ConnInfo { client_ip: LOCAL_CLIENT.into(), local: None, conn_id: engine.next_conn_id(), mode: "tun" };
+                    let conn = ConnInfo {
+                        client_ip: LOCAL_CLIENT.into(),
+                        local: None,
+                        conn_id: engine.next_conn_id(),
+                        mode: "tun",
+                        auth_lease: None,
+                    };
                     crate::metrics::connection("tun");
                     tokio::spawn(async move {
                         let _a = crate::metrics::ActiveConn::new();

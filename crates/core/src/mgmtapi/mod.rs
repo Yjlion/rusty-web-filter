@@ -4,6 +4,7 @@
 mod export;
 mod pac;
 mod routes;
+mod session;
 mod tools;
 
 use std::net::SocketAddr;
@@ -36,6 +37,8 @@ pub struct MgmtServer {
     pub web_ui_disabled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Ignore `mgmt_tls` (embedders whose webview cannot trust the CA).
     pub force_plaintext: bool,
+    /// Login sessions and failed-login throttling.
+    pub sessions: session::Sessions,
 }
 
 pub fn json_response(status: StatusCode, v: impl serde::Serialize) -> Response {
@@ -65,14 +68,7 @@ const WEB_UI_OFF_PATHS: &[&str] = &["/proxy.pac", "/wpad.dat", "/wpad.da", "/api
 
 pub const SESSION_COOKIE: &str = "wf_session";
 
-pub fn session_token(secret: &str, password_hash: &str) -> String {
-    use hmac::{KeyInit, Mac};
-    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).expect("hmac key");
-    mac.update(password_hash.as_bytes());
-    hex::encode(mac.finalize().into_bytes())
-}
-
-fn cookie_value<'a>(req: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
+pub(crate) fn cookie_value<'a>(req: &'a axum::http::HeaderMap, name: &str) -> Option<&'a str> {
     req.get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
@@ -82,7 +78,7 @@ fn cookie_value<'a>(req: &'a axum::http::HeaderMap, name: &str) -> Option<&'a st
         .map(|(_, v)| v)
 }
 
-fn ct_eq(a: &str, b: &str) -> bool {
+pub(crate) fn ct_eq(a: &str, b: &str) -> bool {
     use subtle::ConstantTimeEq;
     a.len() == b.len() && bool::from(a.as_bytes().ct_eq(b.as_bytes()))
 }
@@ -96,6 +92,7 @@ impl MgmtServer {
             gateway_status: Default::default(),
             web_ui_disabled: None,
             force_plaintext: false,
+            sessions: Default::default(),
         })
     }
 
@@ -104,7 +101,7 @@ impl MgmtServer {
         if !s.auth_enabled || s.password_hash.is_empty() {
             return true;
         }
-        cookie_value(headers, SESSION_COOKIE).is_some_and(|c| ct_eq(c, &session_token(&s.secret_key, &s.password_hash)))
+        cookie_value(headers, SESSION_COOKIE).is_some_and(|c| self.sessions.valid(c, &s.password_hash))
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
@@ -120,6 +117,7 @@ impl MgmtServer {
             .route("/api/tun2socks/status", get(routes::tun_status))
             .route("/api/gateway/status", get(routes::gateway_status))
             .route("/api/tun2socks/download", locked(post(routes::tun_download)))
+            .route("/api/policy-errors", get(routes::policy_errors))
             .route("/api/policies", get(routes::list_policies).merge(locked(post(routes::create_policy))))
             .route(
                 "/api/policies/{name}",
@@ -141,6 +139,7 @@ impl MgmtServer {
             .route("/api/categories", get(routes::categories))
             .route("/api/categories/{name}", locked(post(routes::category_download).delete(routes::category_delete)))
             .route("/api/categories/update", locked(post(routes::categories_update)))
+            .route("/api/categories/{name}/update", locked(post(routes::category_download)))
             .route("/api/adblock/lists", get(routes::adblock_lists))
             .route("/api/adblock/lists/{name}/update", locked(post(routes::adblock_download)))
             .route("/api/adblock/lists/{name}", locked(axum::routing::delete(routes::adblock_delete)))
@@ -156,6 +155,7 @@ impl MgmtServer {
             .route("/api/tools/policy-simulate", post(tools::policy_simulate))
             .fallback(static_file)
             .layer(middleware::from_fn_with_state(self.clone(), auth_middleware))
+            .layer(middleware::from_fn(same_origin_guard))
             .layer(middleware::from_fn_with_state(self.clone(), web_ui_gate))
             .layer(axum::extract::DefaultBodyLimit::max(64 << 20))
             .with_state(self.clone())
@@ -226,12 +226,7 @@ async fn web_ui_gate(State(s): State<Arc<MgmtServer>>, req: Request, next: Next)
 async fn auth_middleware(State(s): State<Arc<MgmtServer>>, req: Request, next: Next) -> Response {
     let cfg = s.rt.settings();
     let path = req.uri().path().to_string();
-    if !cfg.auth_enabled
-        || cfg.password_hash.is_empty()
-        || PUBLIC_PATHS.contains(&path.as_str())
-        || path.ends_with(".css")
-        || path.ends_with(".js")
-    {
+    if !cfg.auth_enabled || cfg.password_hash.is_empty() || PUBLIC_PATHS.contains(&path.as_str()) || is_public_asset(&path) {
         return next.run(req).await;
     }
     if path == "/metrics" && !cfg.metrics_token.is_empty() {
@@ -249,6 +244,49 @@ async fn auth_middleware(State(s): State<Arc<MgmtServer>>, req: Request, next: N
         return json_error(StatusCode::UNAUTHORIZED, "Not authenticated");
     }
     (StatusCode::FOUND, [(header::LOCATION, "/login.html")]).into_response()
+}
+
+/// Scripts and stylesheets of the embedded UI (the login page needs them).
+/// Only real files qualify: an API path that merely ends in `.js` does not.
+fn is_public_asset(path: &str) -> bool {
+    !path.starts_with("/api/")
+        && (path.ends_with(".css") || path.ends_with(".js"))
+        && Ui::get(path.trim_start_matches('/')).is_some()
+}
+
+fn host_of_authority(a: &str) -> String {
+    a.trim().to_ascii_lowercase()
+}
+
+/// Refuse cross-site state changes. Browsers send `Origin` on every
+/// cross-origin POST/PUT/DELETE (whatever the Content-Type), so a page on
+/// another site can never change settings through a visitor's browser.
+/// Clients that send no Origin (curl, scripts) are not browsers and pass.
+async fn same_origin_guard(req: Request, next: Next) -> Response {
+    use axum::http::Method;
+    if matches!(*req.method(), Method::GET | Method::HEAD | Method::OPTIONS) {
+        return next.run(req).await;
+    }
+    let h = req.headers();
+    let host = h
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| req.uri().authority().map(|a| a.to_string()))
+        .map(|a| host_of_authority(&a));
+    let origin = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).map(str::trim);
+    let cross_site = h.get("sec-fetch-site").and_then(|v| v.to_str().ok()).is_some_and(|v| v.eq_ignore_ascii_case("cross-site"));
+    let origin_ok = match origin {
+        None => true,
+        Some(o) => {
+            let auth = o.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+            !o.eq_ignore_ascii_case("null") && host.as_deref() == Some(host_of_authority(auth).as_str())
+        }
+    };
+    if !origin_ok || cross_site {
+        return json_error(StatusCode::FORBIDDEN, "Cross-site request refused");
+    }
+    next.run(req).await
 }
 
 async fn require_unlocked(State(s): State<Arc<MgmtServer>>, req: Request, next: Next) -> Response {

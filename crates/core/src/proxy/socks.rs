@@ -134,7 +134,7 @@ async fn connect<IO>(engine: Arc<Engine>, mut io: IO, conn: ConnInfo, host: Stri
 where
     IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    match engine.plan_tunnel(&conn, &host, port, None) {
+    match engine.plan_tunnel(&conn, &host, port, None).await {
         TunnelPlan::Refuse(_) => io.write_all(&reply(REP_NOT_ALLOWED, None)).await,
         TunnelPlan::Splice => match upstream::connect(&host, port, UPSTREAM_TIMEOUT).await {
             Ok(up) => {
@@ -317,7 +317,7 @@ where
         if head[1] != 0x01 || engine.pipeline.auth_gate().is_some_and(|g| g.auth_required()) {
             return io.write_all(&rej).await;
         }
-        match engine.plan_tunnel(&conn, &host, port, None) {
+        match engine.plan_tunnel(&conn, &host, port, None).await {
             TunnelPlan::Refuse(_) => io.write_all(&rej).await,
             TunnelPlan::Splice => match upstream::connect(&host, port, UPSTREAM_TIMEOUT).await {
                 Ok(up) => {

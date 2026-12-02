@@ -52,7 +52,7 @@ where
     let (first, name) = peek_name(&mut io).await;
     let host = name.unwrap_or_else(|| dst.ip().to_string());
     let io = Rewind::new(io, Bytes::from(first));
-    match engine.plan_tunnel(&conn, &host, dst.port(), None) {
+    match engine.plan_tunnel(&conn, &host, dst.port(), None).await {
         TunnelPlan::Refuse(_) => {}
         TunnelPlan::Splice => {
             // Splice to the address the client chose, not a fresh lookup.

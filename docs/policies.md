@@ -24,11 +24,17 @@ For each connection, the client is matched in this order:
    segment as the filter. Follows a device across IP changes.
 2. **Exact IP** in `source_ips`.
 3. **CIDR range** in `source_ips`: the longest prefix wins.
-4. **Catch-all**: a policy with empty `source_ips` and `source_macs`.
-5. `default_policy` from the settings.
+4. **Catch-all**: a policy with empty `source_ips` and `source_macs`. A
+   policy that lists only MAC addresses is not a catch-all: it applies to
+   those devices alone.
+5. `default_policy` from the settings, for clients nothing above matched.
 
 Within a tier, a policy with an active schedule outranks one without a
-schedule. Inactive policies (`"inactive": true`), and policies outside their
+schedule.
+
+A policy file that cannot be parsed is skipped and reported on the Policies
+page and the dashboard; the other policies keep working. If the file loaded
+before, its last good version stays in force until it is fixed. Inactive policies (`"inactive": true`), and policies outside their
 schedule, are skipped. **Tools → Policy simulator** in the UI shows which
 policy a given client and URL would get, and why.
 
@@ -68,8 +74,8 @@ rules, which work on the hostname.
 | Key | |
 |---|---|
 | `mode` | `blacklist` (default): allow unless blocked. `whitelist`: block unless allowed |
-| `allow`, `block` | Domains (subdomains included) or URL prefixes |
-| `category_actions` | `{"porn": "block", "education": "allow"}`. Categories are downloaded with `webfilter categories update` or from the UI |
+| `allow`, `block` | Domains (subdomains included) or URL prefixes. `example.com` and `*.example.com` both cover the domain and every subdomain. Case and a trailing dot (`example.com.`) do not matter |
+| `category_actions` | `{"porn": "block", "education": "allow"}`. Categories are downloaded from **Settings → URL Category Lists**, the policy editor, or `webfilter categories update` |
 | `block_quic` | Strip `Alt-Svc` and refuse QUIC/DoT/DoQ so traffic stays on inspectable TCP (default `true`) |
 
 ### Ad and tracker blocking (`adblock`)

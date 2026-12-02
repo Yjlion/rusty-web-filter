@@ -232,7 +232,7 @@
 
         exportLogs() {
           const p = new URLSearchParams({ kind: this.tab, format: this.exportFormat });
-          if (this.exportFrom) p.set('start', Math.floor(new Date(this.exportFrom).getTime() / 1000));
+          if (this.exportFrom) p.set('start', Math.floor(new Date(this.exportFrom + 'T00:00:00').getTime() / 1000));
           if (this.exportTo)   p.set('end',   Math.floor(new Date(this.exportTo + 'T23:59:59').getTime() / 1000));
           window.location = '/api/logs/export?' + p.toString();
         },

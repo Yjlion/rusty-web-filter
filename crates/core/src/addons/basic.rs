@@ -108,7 +108,7 @@ impl Addon for UrlFilter {
         if !p.url_filter.enabled || f.mitm_passthrough {
             return;
         }
-        let (host, url) = (f.host(), f.url.to_string());
+        let (host, url) = (f.host(), crate::proxy::matching::canonical_url(&f.url));
         if p.url_filter.allow.iter().any(|pat| url_matches(&host, &url, pat)) {
             f.url_allowed = true;
             return;
@@ -172,6 +172,14 @@ impl Addon for DohFilter {
 
 /// One `requests` row (and metric) per flow.
 pub struct RequestLogger;
+
+/// Write the flow's `requests` row now (paths that bypass the response
+/// hooks, such as a relayed WebSocket).
+pub fn log_request(f: &mut Flow, status: u16) {
+    if !f.wf_logged {
+        record(f, status);
+    }
+}
 
 fn record(f: &mut Flow, status: u16) {
     f.wf_logged = true;
