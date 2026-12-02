@@ -15,6 +15,7 @@ pub mod dns;
 pub mod logstore;
 pub mod macutil;
 pub mod metrics;
+pub mod mgmtapi;
 pub mod models;
 pub mod neighbors;
 pub mod proxy;

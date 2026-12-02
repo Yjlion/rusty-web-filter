@@ -38,11 +38,12 @@ struct Active {
 pub struct ListenerSet {
     engine: Arc<Engine>,
     active: Mutex<HashMap<String, Active>>,
+    internal: Mutex<std::collections::HashSet<String>>,
 }
 
 impl ListenerSet {
     pub fn new(engine: Arc<Engine>) -> Arc<ListenerSet> {
-        Arc::new(ListenerSet { engine, active: Mutex::new(HashMap::new()) })
+        Arc::new(ListenerSet { engine, active: Mutex::new(HashMap::new()), internal: Default::default() })
     }
 
     pub fn bound(&self) -> Vec<BoundListener> {
@@ -67,8 +68,9 @@ impl ListenerSet {
             .collect();
         {
             let mut active = self.active.lock();
+            let internal = self.internal.lock().clone();
             active.retain(|k, a| {
-                let keep = wanted.iter().any(|(e, _)| e == k);
+                let keep = internal.contains(k) || wanted.iter().any(|(e, _)| e == k);
                 if !keep {
                     tracing::info!("proxy: closing listener {k}");
                     a.task.abort();
@@ -116,6 +118,29 @@ impl ListenerSet {
         let bound = BoundListener { entry: entry.to_string(), spec, addr };
         self.active.lock().insert(entry.to_string(), Active { bound, task });
         Ok(())
+    }
+
+    /// Bind an engine-owned listener that is not part of `proxy_listen`
+    /// (and so is left alone by `reconcile`). Returns an error message.
+    pub async fn reconcile_internal(self: &Arc<Self>, entry: &str) -> Option<String> {
+        if self.active.lock().contains_key(entry) {
+            return None;
+        }
+        let spec = ListenSpec::parse(entry);
+        match self.bind(entry, spec).await {
+            Ok(()) => {
+                self.internal.lock().insert(entry.to_string());
+                None
+            }
+            Err(e) => Some(format!("{entry}: {e}")),
+        }
+    }
+
+    pub fn remove_internal(&self, entry: &str) {
+        self.internal.lock().remove(entry);
+        if let Some(a) = self.active.lock().remove(entry) {
+            a.task.abort();
+        }
     }
 
     pub fn shutdown(&self) {

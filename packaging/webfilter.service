@@ -1,0 +1,24 @@
+[Unit]
+Description=WebFilter Proxy (filtering proxy + management UI)
+Documentation=https://github.com/Yjlion/rusty-web-filter
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=webfilter
+Group=webfilter
+WorkingDirectory=/opt/webfilter
+ExecStart=/opt/webfilter/webfilter run --settings config/settings.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65536
+TimeoutStopSec=15
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/opt/webfilter
+
+[Install]
+WantedBy=multi-user.target

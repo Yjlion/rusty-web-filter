@@ -1,0 +1,19 @@
+services:
+  webfilter:
+    build: .
+    image: webfilter:dev
+    container_name: webfilter
+    restart: unless-stopped
+    ports:
+      - "8080:8080"          # HTTP proxy
+      - "127.0.0.1:8000:8000" # management UI (keep private)
+    volumes:
+      - webfilter-data:/data
+    stop_grace_period: 20s
+    # For gateway mode / TUN capture inside the container:
+    # cap_add: [NET_ADMIN]
+    # devices: ["/dev/net/tun"]
+    # network_mode: host
+
+volumes:
+  webfilter-data:

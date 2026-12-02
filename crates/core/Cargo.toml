@@ -9,13 +9,16 @@ name = "webfilter_core"
 path = "src/lib.rs"
 
 [dependencies]
+adblock = { version = "0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "debug-info"] }
 anyhow = "1.0.105"
 arc-swap = "1.9.5"
 async-trait = "0.1.92"
+axum = { version = "0.8.9", features = ["multipart"] }
 base64 = "0.23.1"
 brotli = "9.1.3"
 bytes = "1.12.2"
 chrono = "0.4.45"
+csv = "1.4.0"
 flate2 = "1.1.11"
 futures-util = "0.3.34"
 hex = "0.4.3"
@@ -24,12 +27,16 @@ hmac = "0.13.0"
 http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"
+httparse = "1.10.1"
 hyper = { version = "1.13.0", features = ["full"] }
 hyper-rustls = { version = "0.27.10", default-features = false, features = ["http1", "http2", "ring", "tls12", "logging", "webpki-roots", "native-tokio"] }
 hyper-util = { version = "0.1.21", features = ["full"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 ipnet = { version = "2.12.3", features = ["serde"] }
+ipstack = "1.0.1"
 libc = "0.2.191"
 lol_html = "3.0.3"
+mime_guess = "2.0.5"
 notify = "9.0.0"
 parking_lot = "0.13.0"
 pbkdf2 = "0.13.0"
@@ -38,6 +45,7 @@ rand = "0.10.4"
 rcgen = { version = "0.14.10", features = ["pem", "x509-parser"] }
 regex = "1.13.2"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
+rust-embed = { version = "8.14.0", features = ["include-exclude"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 rustls-native-certs = "0.8.5"
 rustls-pemfile = "2.2.0"
@@ -53,14 +61,18 @@ thiserror = "2.0.21"
 time = "0.3.55"
 tokio = { version = "1.54.1", features = ["full"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
+tower = { version = "0.5.3", features = ["util"] }
 tower-service = "0.3.3"
 tracing = "0.1.44"
+tract-onnx = "0.23.11"
+tun-rs = { version = "2.8.19", features = ["async"] }
 unicode-general-category = "1.1.0"
 unicode-script = "0.5.9"
 url = "2.5.9"
 webpki-roots = "1.0.12"
 x509-parser = "0.18.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "gzip"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "gzip", "json"] }
 tempfile = "3.27.0"

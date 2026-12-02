@@ -9,6 +9,7 @@ pub mod icap;
 pub mod listeners;
 pub mod matching;
 pub mod pipeline;
+pub mod redirected;
 pub mod rewind;
 pub mod sniff;
 pub mod socks;

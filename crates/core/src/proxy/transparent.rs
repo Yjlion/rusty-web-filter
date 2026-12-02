@@ -6,16 +6,11 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
-use std::time::Duration;
 
-use bytes::Bytes;
-use tokio::io::AsyncReadExt;
 use tokio::net::TcpStream;
 
-use super::engine::{ConnInfo, Engine, TunnelPlan, splice};
-use super::rewind::Rewind;
-use super::sniff;
-use super::upstream::{self, UPSTREAM_TIMEOUT};
+use super::engine::{ConnInfo, Engine};
+use super::redirected::serve_redirected;
 
 /// The destination the client dialled before netfilter redirected it.
 pub fn original_dst(s: &TcpStream) -> std::io::Result<SocketAddr> {
@@ -42,32 +37,7 @@ pub fn original_dst(s: &TcpStream) -> std::io::Result<SocketAddr> {
     }
 }
 
-/// Read enough of the stream to sniff a hostname (bounded in size and time).
-pub async fn peek_name<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> (Vec<u8>, Option<String>) {
-    let mut buf = Vec::with_capacity(2048);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut chunk = [0u8; 4096];
-        let n = match tokio::time::timeout_at(deadline, r.read(&mut chunk)).await {
-            Ok(Ok(n)) if n > 0 => n,
-            _ => break,
-        };
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(need) = sniff::tls_record_len(&buf) {
-            if buf.len() >= need || buf.len() >= 16 * 1024 + 5 {
-                break;
-            }
-            continue;
-        }
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 8192 || buf[0] != b'G' && buf[0] != b'P' && buf[0] != b'H' && buf[0] != b'D' && buf[0] != b'O' {
-            break;
-        }
-    }
-    let name = sniff::tls_sni(&buf).or_else(|| sniff::http_host(&buf));
-    (buf, name)
-}
-
-pub async fn serve(engine: Arc<Engine>, mut stream: TcpStream, conn: ConnInfo) {
+pub async fn serve(engine: Arc<Engine>, stream: TcpStream, conn: ConnInfo) {
     let dst = match original_dst(&stream) {
         Ok(d) => d,
         Err(e) => return tracing::debug!("transparent: no original destination: {e}"),
@@ -76,17 +46,5 @@ pub async fn serve(engine: Arc<Engine>, mut stream: TcpStream, conn: ConnInfo) {
     if Some(dst) == conn.local {
         return;
     }
-    let (first, name) = peek_name(&mut stream).await;
-    let host = name.unwrap_or_else(|| dst.ip().to_string());
-    let io = Rewind::new(stream, Bytes::from(first));
-    match engine.plan_tunnel(&conn, &host, dst.port(), None) {
-        TunnelPlan::Refuse(_) => {}
-        TunnelPlan::Splice => {
-            // Splice to the address the client chose, not a fresh lookup.
-            if let Ok(up) = upstream::connect_addr(dst, UPSTREAM_TIMEOUT).await {
-                splice(io, up).await;
-            }
-        }
-        TunnelPlan::Intercept => engine.intercept(io, conn, host, dst.port()).await,
-    }
+    serve_redirected(engine, stream, conn, dst).await
 }

@@ -1,0 +1,8 @@
+target
+.git
+config/settings.json
+policies/*.json
+certs
+logs
+categories
+adblock

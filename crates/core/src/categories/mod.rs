@@ -6,7 +6,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
@@ -244,5 +244,146 @@ mod tests {
         assert!(matches!(set, DomainSet::Hashed(_)));
         assert!(set.matches_host("www.d77.example"));
         assert!(!set.matches_host("nope.example"));
+    }
+}
+
+// ------------------------------------------------------------------ download
+
+pub const DEFAULT_LIST_BASE_URL: &str = "https://dbl.ipfire.org/lists/";
+pub const KNOWN_REMOTE_CATEGORIES: &[&str] = &[
+    "ads", "dating", "doh", "gambling", "games", "malware", "phishing", "piracy", "porn", "shopping", "smart-tv", "social",
+    "streaming", "violence",
+];
+const MAX_CATEGORY_BYTES: usize = 64 << 20;
+static INDEX_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+
+pub fn valid_category_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && name.chars().all(|c| c == '_' || c == '-' || c == '.' || c.is_alphanumeric())
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct IndexDoc {
+    #[serde(default)]
+    source: String,
+    #[serde(default)]
+    updated: String,
+    #[serde(default)]
+    categories: Vec<CategoryMeta>,
+}
+
+fn read_index(dir: &Path) -> IndexDoc {
+    std::fs::read(dir.join("index.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+}
+
+fn write_index(dir: &Path, mut doc: IndexDoc) -> std::io::Result<()> {
+    doc.categories.sort_by(|a, b| a.name.cmp(&b.name));
+    crate::config::atomic_write(&dir.join("index.json"), &serde_json::to_vec_pretty(&doc).unwrap_or_default())
+}
+
+/// Write a de-duplicated, lowercased domain list as gzip; returns the count.
+pub fn write_clean_gz(path: &Path, text: &str) -> std::io::Result<i64> {
+    use std::io::Write;
+    let mut seen = HashSet::new();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut count = 0;
+    for line in text.lines() {
+        let l = line.trim().to_ascii_lowercase();
+        if l.is_empty() || l.starts_with('#') || !seen.insert(fnv1a(&l)) {
+            continue;
+        }
+        gz.write_all(l.as_bytes())?;
+        gz.write_all(b"\n")?;
+        count += 1;
+    }
+    crate::config::atomic_write(path, &gz.finish()?)?;
+    Ok(count)
+}
+
+impl CategoryStore {
+    /// Download one category list (`<base>/<name>/domains.txt`) into
+    /// `<dir>/<name>/domains.gz` and record it in index.json.
+    pub async fn download(&self, name: &str, base_url: Option<&str>) -> Result<CategoryMeta, String> {
+        if !valid_category_name(name) {
+            return Err(format!("invalid category name {name:?}"));
+        }
+        let mut base = base_url.unwrap_or(DEFAULT_LIST_BASE_URL).to_string();
+        if !base.ends_with('/') {
+            base.push('/');
+        }
+        let url = format!("{base}{name}/domains.txt");
+        let (status, _, body) = crate::proxy::upstream::fetch(
+            http::Method::GET,
+            &url,
+            &[],
+            bytes::Bytes::new(),
+            std::time::Duration::from_secs(600),
+            MAX_CATEGORY_BYTES,
+        )
+        .await
+        .map_err(|e| format!("download {url}: {e}"))?;
+        if status != http::StatusCode::OK {
+            return Err(format!("download {url}: HTTP {}", status.as_u16()));
+        }
+        let dir = self.base();
+        let text = String::from_utf8_lossy(&body).into_owned();
+        let (dir2, name2) = (dir.clone(), name.to_string());
+        let count = tokio::task::spawn_blocking(move || {
+            let stage = dir2.join(format!(".dl-{name2}"));
+            let _ = std::fs::remove_dir_all(&stage);
+            std::fs::create_dir_all(&stage)?;
+            let n = write_clean_gz(&stage.join("domains.gz"), &text)?;
+            if n == 0 {
+                let _ = std::fs::remove_dir_all(&stage);
+                return Ok(0);
+            }
+            let dest = dir2.join(&name2);
+            let _ = std::fs::remove_dir_all(&dest);
+            std::fs::rename(&stage, &dest)?;
+            Ok::<_, std::io::Error>(n)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("write {name}: {e}"))?;
+        if count == 0 {
+            return Err(format!("download {url}: list is empty"));
+        }
+        let meta = CategoryMeta { name: name.into(), count, updated: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string() };
+        {
+            let _g = INDEX_LOCK.lock();
+            let mut doc = read_index(&dir);
+            if doc.source.is_empty() {
+                doc.source = base;
+            }
+            doc.updated = meta.updated.clone();
+            doc.categories.retain(|m| m.name != name);
+            doc.categories.push(meta.clone());
+            write_index(&dir, doc).map_err(|e| e.to_string())?;
+        }
+        self.invalidate(name);
+        Ok(meta)
+    }
+
+    pub fn delete(&self, name: &str) -> Result<(), String> {
+        if !valid_category_name(name) {
+            return Err(format!("invalid category name {name:?}"));
+        }
+        let dir = self.base();
+        match std::fs::remove_dir_all(dir.join(name)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
+            _ => {}
+        }
+        let _g = INDEX_LOCK.lock();
+        let mut doc = read_index(&dir);
+        let before = doc.categories.len();
+        doc.categories.retain(|m| m.name != name);
+        if doc.categories.len() != before {
+            write_index(&dir, doc).map_err(|e| e.to_string())?;
+        }
+        self.invalidate(name);
+        Ok(())
     }
 }
