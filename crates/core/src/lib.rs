@@ -6,6 +6,7 @@
 pub mod capture;
 pub mod certs;
 pub mod config;
+pub mod logstore;
 pub mod macutil;
 pub mod models;
 pub mod pwhash;
