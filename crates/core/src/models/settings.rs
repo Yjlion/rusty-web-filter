@@ -378,7 +378,7 @@ settings_struct! {
     /// Deprecated and ignored; kept so old files round-trip.
     #[serde(skip_serializing_if = "String::is_empty")]
     text_classifier_model_path: String = String::new(),
-    /// Windows: don't show the tray icon for an interactive `run`.
+    /// Unused: kept for config compatibility with the Go version (`run` never shows a tray).
     disable_tray: bool = false,
 }
 

@@ -52,45 +52,27 @@ jobs:
           - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: webfilter }
           - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: webfilter }
           - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: webfilter.exe }
-          - { os: macos-latest, target: aarch64-apple-darwin, exe: webfilter }
-          - { os: macos-latest, target: x86_64-apple-darwin, exe: webfilter }
-    runs-on: ${{ matrix.os }}
-    env:
-      NAME: webfilter-${{ needs.check.outputs.version }}-${{ matrix.target }}
-      TARGET: ${{ matrix.target }}
-      EXE: ${{ matrix.exe }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
-      - if: contains(matrix.target, 'musl')
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked -p webfilter --target ${{ matrix.target }}
-      - name: Package
-        shell: bash
-        run: |
-          mkdir -p "dist/$NAME/config" "dist/$NAME/policies"
-          cp "target/$TARGET/release/$EXE" "dist/$NAME/"
-          cp README.md LICENSE "dist/$NAME/"
-          cp config/settings.example.json "dist/$NAME/config/"
-          cp policies/default.json.example "dist/$NAME/policies/"
-          if [[ "$TARGET" == *linux* ]]; then cp -r packaging "dist/$NAME/"; fi
-          cd dist
-          if [[ "$TARGET" == *windows* ]]; then
-            7z a -tzip "$NAME.zip" "$NAME" >/dev/null
-          else
-            tar czf "$NAME.tar.gz" "$NAME"
-          fi
-          rm -rf "$NAME"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.NAME }}
-          path: dist/*
-          if-no-files-found: error
+    uses: ./.github/workflows/build-target.yml
+    with:
+      os: ${{ matrix.os }}
+      target: ${{ matrix.target }}
+      exe: ${{ matrix.exe }}
+      version: ${{ needs.check.outputs.version }}
+
+  # macOS runners are sometimes slow to get or fail: the release does not wait
+  # for them, publish-macos adds their archives afterwards if they exist.
+  build-macos:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    uses: ./.github/workflows/build-target.yml
+    with:
+      os: macos-latest
+      target: ${{ matrix.target }}
+      exe: webfilter
+      version: ${{ needs.check.outputs.version }}
 
   release:
     needs: [check, build]
@@ -102,9 +84,40 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Checksums
-        run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+        # macOS archives may already exist; publish-macos uploads them.
+        run: cd dist && rm -f -- *apple-darwin* && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
+
+  publish-macos:
+    needs: [release, build-macos]
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: dist
+          pattern: "*apple-darwin*"
+          merge-multiple: true
+      - name: Upload macOS archives
+        shell: bash
+        run: |
+          shopt -s nullglob
+          files=(dist/*.tar.gz)
+          if (( ${#files[@]} == 0 )); then
+            echo "::warning::No macOS builds; release published without them"
+            exit 0
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber
+          gh release download "$TAG" -p SHA256SUMS -D sums
+          (cd dist && sha256sum -- *.tar.gz) >> sums/SHA256SUMS
+          cat sums/SHA256SUMS
+          gh release upload "$TAG" sums/SHA256SUMS --clobber

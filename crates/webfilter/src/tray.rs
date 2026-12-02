@@ -45,15 +45,6 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// Windows shows the tray for an interactive `run` unless disabled.
-pub fn should_auto_start(settings: &Path) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
-    let _ = webfilter_core::config::bootstrap_runtime_files(settings);
-    webfilter_core::config::load_settings(settings).map(|s| !s.disable_tray).unwrap_or(false)
-}
-
 /// Start the server in a background runtime unless one is already serving.
 fn host_server_if_needed(settings: &Path, s: &webfilter_core::models::GlobalSettings) {
     if reachable(s) {
@@ -69,10 +60,10 @@ fn host_server_if_needed(settings: &Path, s: &webfilter_core::models::GlobalSett
     });
 }
 
-fn rgba_icon() -> (u32, u32, Vec<u8>) {
-    let img = image::load_from_memory(ICON_PNG).expect("tray icon").to_rgba8();
+fn rgba_icon() -> Result<(u32, u32, Vec<u8>)> {
+    let img = image::load_from_memory(ICON_PNG).map_err(|e| anyhow::anyhow!("tray icon: {e}"))?.to_rgba8();
     let (w, h) = img.dimensions();
-    (w, h, img.into_raw())
+    Ok((w, h, img.into_raw()))
 }
 
 #[cfg(target_os = "linux")]
@@ -96,7 +87,13 @@ pub fn run(settings: &Path) -> Result<()> {
             "WebFilter Proxy".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
-            let (w, h, rgba) = rgba_icon();
+            let (w, h, rgba) = match rgba_icon() {
+                Ok(i) => i,
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    return Vec::new();
+                }
+            };
             // ARGB32, network byte order.
             let data = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[3], p[0], p[1], p[2]]).collect();
             vec![ksni::Icon { width: w as i32, height: h as i32, data }]
@@ -153,7 +150,7 @@ pub fn run(settings: &Path) -> Result<()> {
     let s = webfilter_core::config::load_settings(settings)?;
     host_server_if_needed(settings, &s);
     let url = mgmt_url(&s);
-    let (w, h, rgba) = rgba_icon();
+    let (w, h, rgba) = rgba_icon()?;
     let menu = Menu::new();
     let open = MenuItem::new("Open Management UI", true, None);
     let quit = MenuItem::new("Quit", true, None);
@@ -201,4 +198,14 @@ pub fn run(settings: &Path) -> Result<()> {
         Roles { proxy: true, mgmt: true },
         std::future::pending(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn icon_decodes() {
+        let (w, h, rgba) = super::rgba_icon().unwrap();
+        assert_eq!((w, h), (64, 64));
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+    }
 }
