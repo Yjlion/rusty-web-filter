@@ -127,7 +127,10 @@ pub fn run(settings: &Path) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     rt.block_on(async move {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let _handle = WfTray { url, quit: tx }.spawn().await.map_err(|e| anyhow::anyhow!("tray: {e} (is a StatusNotifier host running?)"))?;
+        let _handle = WfTray { url, quit: tx }
+            .spawn()
+            .await
+            .map_err(|e| anyhow::anyhow!("tray: {e} (is a StatusNotifier host running?)"))?;
         rx.recv().await;
         Ok::<_, anyhow::Error>(())
     })?;
@@ -162,7 +165,7 @@ pub fn run(settings: &Path) -> Result<()> {
         .with_menu(Box::new(menu))
         .build()?;
     unsafe {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PeekMessageW, PM_REMOVE, TranslateMessage};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage};
         let mut msg: MSG = std::mem::zeroed();
         loop {
             while PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
@@ -193,8 +196,9 @@ pub fn run(settings: &Path) -> Result<()> {
     if reachable(&s) {
         return Ok(());
     }
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()?
-        .block_on(crate::serve(settings, Roles { proxy: true, mgmt: true }, std::future::pending()))
+    tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(crate::serve(
+        settings,
+        Roles { proxy: true, mgmt: true },
+        std::future::pending(),
+    ))
 }

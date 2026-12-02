@@ -34,7 +34,8 @@ pub fn build_ruleset(cfg: &GatewayConfig, transparent_port: u16) -> String {
     w(format!("table inet {TABLE}"));
     w(format!("delete table inet {TABLE}"));
     w(format!("table inet {TABLE} {{"));
-    let sets: [(&str, &[String]); 3] = [("bypass", &cfg.bypass_cidrs), ("exempt", &cfg.exempt_clients), ("clients", &cfg.client_cidrs)];
+    let sets: [(&str, &[String]); 3] =
+        [("bypass", &cfg.bypass_cidrs), ("exempt", &cfg.exempt_clients), ("clients", &cfg.client_cidrs)];
     let mut have = std::collections::HashSet::new();
     for (name, list) in sets {
         let (v4, v6) = split_families(list);

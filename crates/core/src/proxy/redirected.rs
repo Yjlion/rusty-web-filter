@@ -32,7 +32,10 @@ pub async fn peek_name<R: AsyncRead + Unpin>(r: &mut R) -> (Vec<u8>, Option<Stri
             }
             continue;
         }
-        if buf.windows(4).any(|w| w == b"\r\n\r\n") || buf.len() >= 8192 || buf[0] != b'G' && buf[0] != b'P' && buf[0] != b'H' && buf[0] != b'D' && buf[0] != b'O' {
+        if buf.windows(4).any(|w| w == b"\r\n\r\n")
+            || buf.len() >= 8192
+            || buf[0] != b'G' && buf[0] != b'P' && buf[0] != b'H' && buf[0] != b'D' && buf[0] != b'O'
+        {
             break;
         }
     }

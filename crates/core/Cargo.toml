@@ -76,3 +76,8 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 [dev-dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2", "gzip", "json"] }
 tempfile = "3.27.0"
+
+# wintun.dll is embedded and loaded from memory: Windows (MSVC) release
+# builds stay one file too. GNU builds look for wintun.dll beside the exe.
+[target.'cfg(all(windows, target_env = "msvc"))'.dependencies]
+tun-rs = { version = "2.8.19", features = ["async", "wintun-embed"] }

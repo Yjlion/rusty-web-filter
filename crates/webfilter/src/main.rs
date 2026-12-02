@@ -289,7 +289,11 @@ async fn adblock(cmd: AdblockCmd) -> Result<()> {
 
 async fn oui_update(settings: &Path) -> Result<()> {
     let s = load(settings)?;
-    let path = if s.oui_path.is_empty() { PathBuf::from(webfilter_core::neighbors::DEFAULT_OUI_PATH) } else { PathBuf::from(&s.oui_path) };
+    let path = if s.oui_path.is_empty() {
+        PathBuf::from(webfilter_core::neighbors::DEFAULT_OUI_PATH)
+    } else {
+        PathBuf::from(&s.oui_path)
+    };
     let (status, _, body) = webfilter_core::proxy::upstream::fetch(
         http::Method::GET,
         "https://www.wireshark.org/download/automated/data/manuf",
@@ -317,13 +321,26 @@ fn capture_cmd(cmd: CaptureCmd, tun: bool) -> Result<()> {
             let s = load(&c.settings)?;
             let (ok, detail) = webfilter_core::capture::privilege::has_net_admin();
             if tun {
-                println!("enabled:   {}\ndevice:    {}\nroutes:    {}\nprivilege: {detail} ({})\nengine:    built-in (no external tun2socks needed)",
-                    s.tun2socks.enabled, s.tun2socks.device_name, s.tun2socks.auto_routes, if ok { "ok" } else { "insufficient" });
+                println!(
+                    "enabled:   {}\ndevice:    {}\nroutes:    {}\nprivilege: {detail} ({})\nengine:    built-in (no external tun2socks needed)",
+                    s.tun2socks.enabled,
+                    s.tun2socks.device_name,
+                    s.tun2socks.auto_routes,
+                    if ok { "ok" } else { "insufficient" }
+                );
             } else {
                 let nft = webfilter_core::capture::gateway::nft_path();
-                println!("enabled:   {}\nports:     {:?}\nnft:       {}\nprivilege: {detail} ({})",
-                    s.gateway.enabled, s.gateway.intercept_ports, nft.map(|p| p.display().to_string()).unwrap_or_else(|| "not installed".into()), if ok { "ok" } else { "insufficient" });
-                println!("\nruleset that would be installed (transparent port shown as 15001):\n{}", webfilter_core::capture::gateway::build_ruleset(&s.gateway, 15001));
+                println!(
+                    "enabled:   {}\nports:     {:?}\nnft:       {}\nprivilege: {detail} ({})",
+                    s.gateway.enabled,
+                    s.gateway.intercept_ports,
+                    nft.map(|p| p.display().to_string()).unwrap_or_else(|| "not installed".into()),
+                    if ok { "ok" } else { "insufficient" }
+                );
+                println!(
+                    "\nruleset that would be installed (transparent port shown as 15001):\n{}",
+                    webfilter_core::capture::gateway::build_ruleset(&s.gateway, 15001)
+                );
             }
             Ok(())
         }
@@ -349,7 +366,8 @@ fn validate(settings: &Path) -> Result<()> {
     for e in std::fs::read_dir(&dir).with_context(|| format!("read {}", dir.display()))?.flatten() {
         let p = e.path();
         if p.extension().is_some_and(|x| x == "json") {
-            match std::fs::read(&p).map_err(anyhow::Error::from).and_then(|d| Ok(webfilter_core::models::Policy::from_json(&d)?)) {
+            match std::fs::read(&p).map_err(anyhow::Error::from).and_then(|d| Ok(webfilter_core::models::Policy::from_json(&d)?))
+            {
                 Ok(pol) => println!("ok    {} ({})", p.display(), pol.name),
                 Err(err) => {
                     errors += 1;

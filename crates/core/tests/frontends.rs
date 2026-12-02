@@ -37,12 +37,16 @@ async fn socks5_connect_filtered() {
     let h = Harness::with_settings(vec![p], |s| s.proxy_listen = vec!["socks5@127.0.0.1:0".into()]).await;
     // Plain HTTP inside the tunnel is intercepted and filtered.
     let mut s = socks5_connect(h.proxy_addr, "127.0.0.1", origin.port()).await.unwrap();
-    s.write_all(format!("GET /hello HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", origin.port()).as_bytes()).await.unwrap();
+    s.write_all(format!("GET /hello HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", origin.port()).as_bytes())
+        .await
+        .unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).await.unwrap();
     assert!(out.contains("socks ok /hello"), "{out}");
     let mut s = socks5_connect(h.proxy_addr, "127.0.0.1", origin.port()).await.unwrap();
-    s.write_all(format!("GET /nope HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", origin.port()).as_bytes()).await.unwrap();
+    s.write_all(format!("GET /nope HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n\r\n", origin.port()).as_bytes())
+        .await
+        .unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).await.unwrap();
     assert!(out.contains("Access Blocked"), "{out}");
@@ -54,14 +58,21 @@ async fn socks5_connect_filtered() {
 async fn content_filters_through_proxy() {
     let origin = http_origin(Arc::new(|r| {
         let body = match r.uri().path() {
-            "/swear" => "<html lang=\"en\"><head></head><body><p>what the fuck is this</p><script>var fuck=1</script></body></html>".to_string(),
+            "/swear" => {
+                "<html lang=\"en\"><head></head><body><p>what the fuck is this</p><script>var fuck=1</script></body></html>"
+                    .to_string()
+            }
             "/ads" => "<html><head></head><body><div class=\"ad-banner\">x</div></body></html>".to_string(),
             "/porn" => "<html><body>porn xxx nude</body></html>".to_string(),
             p => format!("path={p} query={}", r.uri().query().unwrap_or("")),
         };
         let mut gz = flate2::write::GzEncoder::new(vec![], Default::default());
         gz.write_all(body.as_bytes()).unwrap();
-        Response::builder().header("content-type", "text/html").header("content-encoding", "gzip").body(Full::new(Bytes::from(gz.finish().unwrap()))).unwrap()
+        Response::builder()
+            .header("content-type", "text/html")
+            .header("content-encoding", "gzip")
+            .body(Full::new(Bytes::from(gz.finish().unwrap())))
+            .unwrap()
     }))
     .await;
     let mut p = Policy::named("default");
@@ -71,7 +82,8 @@ async fn content_filters_through_proxy() {
     p.adblock.lists = vec!["test".into()];
     p.safesearch.enabled = true;
     let h = Harness::with_settings(vec![p], |s| {
-        s.adblock.custom_lists = vec![webfilter_core::models::AdblockListSource { name: "test".into(), url: "http://unused.invalid/".into() }];
+        s.adblock.custom_lists =
+            vec![webfilter_core::models::AdblockListSource { name: "test".into(), url: "http://unused.invalid/".into() }];
     })
     .await;
     // Install the "test" list directly and compile it synchronously.
@@ -107,7 +119,9 @@ async fn icap_reqmod_and_respmod() {
     let send = |req: String| req.into_bytes();
 
     // OPTIONS
-    s.write_all(&send("OPTIONS icap://127.0.0.1/reqmod ICAP/1.0\r\nHost: x\r\nEncapsulated: null-body=0\r\n\r\n".into())).await.unwrap();
+    s.write_all(&send("OPTIONS icap://127.0.0.1/reqmod ICAP/1.0\r\nHost: x\r\nEncapsulated: null-body=0\r\n\r\n".into()))
+        .await
+        .unwrap();
     let resp = read_icap(&mut s).await;
     assert!(resp.starts_with("ICAP/1.0 200") && resp.contains("Methods: REQMOD"), "{resp}");
 
@@ -124,7 +138,12 @@ async fn icap_reqmod_and_respmod() {
 
     // REQMOD for an allowed URL -> 204.
     let http = "GET http://fine.test/ HTTP/1.1\r\nHost: fine.test\r\n\r\n";
-    s.write_all(&send(format!("REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\nHost: x\r\nAllow: 204\r\nEncapsulated: req-hdr=0, null-body={}\r\n\r\n{http}", http.len()))).await.unwrap();
+    s.write_all(&send(format!(
+        "REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\nHost: x\r\nAllow: 204\r\nEncapsulated: req-hdr=0, null-body={}\r\n\r\n{http}",
+        http.len()
+    )))
+    .await
+    .unwrap();
     assert!(read_icap(&mut s).await.starts_with("ICAP/1.0 204"));
 
     // RESPMOD with preview: censor needs the body -> 100 Continue -> modified.
@@ -173,7 +192,11 @@ async fn safesearch_param_and_header() {
     p.safesearch.enabled = true;
     let h = Harness::new(vec![p]).await;
     // Route www.google.com to the local origin by asking the engine directly.
-    let mut f = webfilter_core::proxy::Flow::new(h.rt.clone(), http::Method::GET, url::Url::parse("http://www.google.com/search?q=cats&safe=off").unwrap());
+    let mut f = webfilter_core::proxy::Flow::new(
+        h.rt.clone(),
+        http::Method::GET,
+        url::Url::parse("http://www.google.com/search?q=cats&safe=off").unwrap(),
+    );
     f.client_ip = "127.0.0.1".into();
     h.engine.pipeline.run_request(&mut f).await;
     assert_eq!(f.url.query(), Some("q=cats&safe=active"));

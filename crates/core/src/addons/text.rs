@@ -96,59 +96,59 @@ pub fn censor_html(body: &[u8], page: Arc<Matcher>, for_lang: Option<&dyn Fn(&st
         let mut rw = HtmlRewriter::new(
             Settings::new()
                 .append_element_content_handler(element!("*", move |el| {
-                        if !el.can_have_content() {
-                            return Ok(());
-                        }
-                        let tag = el.tag_name();
-                        let (top_m, top_skip) = {
-                            let st = s1.borrow();
-                            let t = st.last().unwrap();
-                            (t.matcher.clone(), t.skip)
-                        };
-                        let matcher = match (for_lang, el.get_attribute("lang")) {
-                            (Some(f), Some(l)) if !l.is_empty() => f(&l),
-                            _ => top_m,
-                        };
-                        let id = {
-                            let mut n = n1.borrow_mut();
-                            *n += 1;
-                            *n
-                        };
-                        s1.borrow_mut().push(Frame { id, matcher, skip: top_skip || SKIP_TAGS.contains(&tag.as_str()) });
-                        let s = s2.clone();
-                        if let Some(handlers) = el.end_tag_handlers() {
-                            let h: lol_html::EndTagHandler<'static> = Box::new(move |_end| {
-                                let mut st = s.borrow_mut();
-                                if let Some(pos) = st.iter().rposition(|f| f.id == id) {
-                                    st.truncate(pos.max(1));
-                                }
-                                Ok(())
-                            });
-                            handlers.push(h);
-                        }
-                        Ok(())
-                    }))
+                    if !el.can_have_content() {
+                        return Ok(());
+                    }
+                    let tag = el.tag_name();
+                    let (top_m, top_skip) = {
+                        let st = s1.borrow();
+                        let t = st.last().unwrap();
+                        (t.matcher.clone(), t.skip)
+                    };
+                    let matcher = match (for_lang, el.get_attribute("lang")) {
+                        (Some(f), Some(l)) if !l.is_empty() => f(&l),
+                        _ => top_m,
+                    };
+                    let id = {
+                        let mut n = n1.borrow_mut();
+                        *n += 1;
+                        *n
+                    };
+                    s1.borrow_mut().push(Frame { id, matcher, skip: top_skip || SKIP_TAGS.contains(&tag.as_str()) });
+                    let s = s2.clone();
+                    if let Some(handlers) = el.end_tag_handlers() {
+                        let h: lol_html::EndTagHandler<'static> = Box::new(move |_end| {
+                            let mut st = s.borrow_mut();
+                            if let Some(pos) = st.iter().rposition(|f| f.id == id) {
+                                st.truncate(pos.max(1));
+                            }
+                            Ok(())
+                        });
+                        handlers.push(h);
+                    }
+                    Ok(())
+                }))
                 .append_document_content_handler(doc_text!(move |t| {
-                        let (matcher, skip) = {
-                            let st = s3.borrow();
-                            let f = st.last().unwrap();
-                            (f.matcher.clone(), f.skip)
-                        };
-                        if skip {
-                            return Ok(());
-                        }
-                        // Text may arrive in chunks: censor whole text nodes.
-                        b1.borrow_mut().push_str(t.as_str());
-                        if !t.last_in_text_node() {
-                            t.remove();
-                            return Ok(());
-                        }
-                        let whole = std::mem::take(&mut *b1.borrow_mut());
-                        let (masked, n) = matcher.censor(&whole);
-                        *t1.borrow_mut() += n;
-                        t.replace(if n > 0 { &masked } else { &whole }, ContentType::Html);
-                        Ok(())
-                    })),
+                    let (matcher, skip) = {
+                        let st = s3.borrow();
+                        let f = st.last().unwrap();
+                        (f.matcher.clone(), f.skip)
+                    };
+                    if skip {
+                        return Ok(());
+                    }
+                    // Text may arrive in chunks: censor whole text nodes.
+                    b1.borrow_mut().push_str(t.as_str());
+                    if !t.last_in_text_node() {
+                        t.remove();
+                        return Ok(());
+                    }
+                    let whole = std::mem::take(&mut *b1.borrow_mut());
+                    let (masked, n) = matcher.censor(&whole);
+                    *t1.borrow_mut() += n;
+                    t.replace(if n > 0 { &masked } else { &whole }, ContentType::Html);
+                    Ok(())
+                })),
             |c: &[u8]| out.extend_from_slice(c),
         );
         if rw.write(body).is_err() || rw.end().is_err() {
@@ -186,8 +186,13 @@ impl Addon for TextClassifier {
     async fn on_response(&self, f: &mut Flow) {
         let Some(cfg) = applies(f) else { return };
         let Some(body) = f.response.as_ref().and_then(|r| r.body_bytes().cloned()) else { return };
-        let content_language =
-            f.response.as_ref().and_then(|r| r.headers.get("content-language")).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
+        let content_language = f
+            .response
+            .as_ref()
+            .and_then(|r| r.headers.get("content-language"))
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
         let res = tokio::task::spawn_blocking(move || {
             if cfg.mode.blocks() && should_block(&strip_html(&String::from_utf8_lossy(&body)), cfg.threshold) {
                 return Err(());
@@ -199,7 +204,8 @@ impl Addon for TextClassifier {
             let page = Matcher::for_languages(&langs, &cfg.censor_words);
             let words = cfg.censor_words.clone();
             let per_elem = move |l: &str| Matcher::for_languages(&[l.to_string()], &words);
-            let for_lang: Option<&dyn Fn(&str) -> Arc<Matcher>> = if cfg.censor_languages.is_empty() { Some(&per_elem) } else { None };
+            let for_lang: Option<&dyn Fn(&str) -> Arc<Matcher>> =
+                if cfg.censor_languages.is_empty() { Some(&per_elem) } else { None };
             let (out, n) = censor_html(&body, page, for_lang);
             Ok((n > 0).then_some(out))
         })

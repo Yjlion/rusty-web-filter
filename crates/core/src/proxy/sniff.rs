@@ -55,7 +55,11 @@ pub fn http_host(b: &[u8]) -> Option<String> {
             && k.trim().eq_ignore_ascii_case("host")
         {
             let v = v.trim();
-            let host = if v.starts_with('[') { v.split(']').next()?.trim_start_matches('[') } else { v.rsplit_once(':').map_or(v, |(h, _)| h) };
+            let host = if v.starts_with('[') {
+                v.split(']').next()?.trim_start_matches('[')
+            } else {
+                v.rsplit_once(':').map_or(v, |(h, _)| h)
+            };
             return valid_host(host);
         }
     }

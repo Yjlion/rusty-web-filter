@@ -239,7 +239,15 @@ fn writer_loop(mut conn: Connection, rx: mpsc::Receiver<Msg>, retention: Arc<Ato
                         txn.prepare_cached(
                             "INSERT INTO blocks (ts, domain, url, reason, component, policy, client_ip) VALUES (?,?,?,?,?,?,?)",
                         )?
-                        .execute(params![e.ts, e.domain, e.url, e.reason, e.component, e.policy, e.client_ip])?;
+                        .execute(params![
+                            e.ts,
+                            e.domain,
+                            e.url,
+                            e.reason,
+                            e.component,
+                            e.policy,
+                            e.client_ip
+                        ])?;
                     }
                     Msg::PolicyChange(e) => {
                         txn.prepare_cached(
@@ -291,11 +299,30 @@ mod tests {
         let s = LogStore::open(dir.path().join("logs/webfilter.db"), 30, true, true).unwrap();
         s.flush(); // let the startup prune run first
         let now = now_ts();
-        s.log_request(RequestEntry { ts: now, method: "GET".into(), host: "a.com".into(), action: "ok".into(), client_ip: "10.0.0.2".into(), ..Default::default() });
-        s.log_request(RequestEntry { ts: now, method: "GET".into(), host: "b.com".into(), action: "blocked".into(), client_ip: "10.0.0.2".into(), ..Default::default() });
+        s.log_request(RequestEntry {
+            ts: now,
+            method: "GET".into(),
+            host: "a.com".into(),
+            action: "ok".into(),
+            client_ip: "10.0.0.2".into(),
+            ..Default::default()
+        });
+        s.log_request(RequestEntry {
+            ts: now,
+            method: "GET".into(),
+            host: "b.com".into(),
+            action: "blocked".into(),
+            client_ip: "10.0.0.2".into(),
+            ..Default::default()
+        });
         s.log_block(BlockEntry { ts: now, domain: "b.com".into(), component: "url_filter".into(), ..Default::default() });
         s.log_block(BlockEntry { ts: now - 40 * 86400, domain: "old.com".into(), ..Default::default() });
-        s.log_policy_change(PolicyChangeEntry { ts: now, action: "created".into(), policy_name: "kids".into(), ..Default::default() });
+        s.log_policy_change(PolicyChangeEntry {
+            ts: now,
+            action: "created".into(),
+            policy_name: "kids".into(),
+            ..Default::default()
+        });
         s.flush();
         assert_eq!(s.reader().tail("requests", 10).len(), 2);
         assert_eq!(s.reader().tail("blocks", 10).len(), 2);

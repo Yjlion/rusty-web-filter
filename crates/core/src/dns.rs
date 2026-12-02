@@ -266,12 +266,7 @@ pub async fn forward_plain(query: &[u8], server: SocketAddr) -> Option<Vec<u8>> 
 
 /// Answer a client's DNS query: through the policy's DoH resolver when it
 /// filters DNS (logging a block), else forwarded to where it was sent.
-pub async fn resolve_for_client(
-    rt: &crate::state::Runtime,
-    client_ip: &str,
-    query: &[u8],
-    dst: SocketAddr,
-) -> Option<Vec<u8>> {
+pub async fn resolve_for_client(rt: &crate::state::Runtime, client_ip: &str, query: &[u8], dst: SocketAddr) -> Option<Vec<u8>> {
     let policy = rt.get_policy(client_ip);
     let name = question_name(query);
     if let Some(p) = policy.as_deref()

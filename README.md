@@ -113,12 +113,23 @@ table and cannot loop; `webfilter tun cleanup` removes everything if a
 process was killed. Gateway mode installs one nftables table
 (`inet webfilter`) and restores the two sysctls it changes.
 
+## Size and footprint
+
+Measured on Linux x86_64: the static musl release binary is about 51 MB
+(the image model is 8.6 MB of it), idles at about 52 MB RSS, and loads the
+image model in about 0.35 s on first use.
+
 ## Building and testing
 
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
+
+Release builds: `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`
+give fully static binaries; Windows release builds should use the MSVC
+target, which embeds `wintun.dll` (GNU builds need `wintun.dll` beside the
+exe). `.github/workflows/ci.yml` builds all of them.
 
 The image model (`assets/nsfw224.onnx`) was rebuilt from gowebfilter's
 `model.bin` with `tools/modelbin_to_onnx.py`, which also checks it against

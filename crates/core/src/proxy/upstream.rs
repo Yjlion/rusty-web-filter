@@ -12,9 +12,9 @@ use std::sync::{Arc, LazyLock, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use hickory_resolver::Resolver;
 use hickory_resolver::net::runtime::iocompat::AsyncIoTokioAsStd;
 use hickory_resolver::net::runtime::{RuntimeProvider, TokioHandle, TokioTime};
-use hickory_resolver::Resolver;
 use http::Uri;
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
@@ -118,9 +118,12 @@ pub fn resolver() -> &'static DnsResolver {
         Ok(b) => b.build().expect("resolver"),
         Err(e) => {
             tracing::warn!("dns: system configuration unreadable ({e}); using Cloudflare");
-            Resolver::builder_with_config(hickory_resolver::config::ResolverConfig::udp_and_tcp(&hickory_resolver::config::CLOUDFLARE), MarkedRuntime::default())
-                .build()
-                .expect("resolver")
+            Resolver::builder_with_config(
+                hickory_resolver::config::ResolverConfig::udp_and_tcp(&hickory_resolver::config::CLOUDFLARE),
+                MarkedRuntime::default(),
+            )
+            .build()
+            .expect("resolver")
         }
     })
 }
@@ -181,9 +184,7 @@ fn build_verifier() -> Arc<rustls::client::WebPkiServerVerifier> {
         r.add_parsable_certificates(extra);
         Arc::new(r)
     };
-    rustls::client::WebPkiServerVerifier::builder_with_provider(roots, crate::certs::crypto_provider())
-        .build()
-        .expect("verifier")
+    rustls::client::WebPkiServerVerifier::builder_with_provider(roots, crate::certs::crypto_provider()).build().expect("verifier")
 }
 
 static VERIFIER: LazyLock<arc_swap::ArcSwap<rustls::client::WebPkiServerVerifier>> =
@@ -245,11 +246,7 @@ pub fn client_tls_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
 }
 
 /// Connect + TLS handshake to an origin (WebSocket and raw TLS relays).
-pub async fn connect_tls(
-    host: &str,
-    port: u16,
-    alpn: &[&[u8]],
-) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
+pub async fn connect_tls(host: &str, port: u16, alpn: &[&[u8]]) -> io::Result<tokio_rustls::client::TlsStream<TcpStream>> {
     let tcp = connect(host, port, UPSTREAM_TIMEOUT).await?;
     let name = rustls_pki_types::ServerName::try_from(host.trim_start_matches('[').trim_end_matches(']').to_string())
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
@@ -321,7 +318,8 @@ pub async fn fetch(
     let mut req = http::Request::new(if body.is_empty() { Body::Empty } else { Body::Full(body) }.into_http());
     *req.method_mut() = method;
     *req.uri_mut() = uri;
-    req.headers_mut().insert(http::header::USER_AGENT, http::HeaderValue::from_static(concat!("webfilter/", env!("CARGO_PKG_VERSION"))));
+    req.headers_mut()
+        .insert(http::header::USER_AGENT, http::HeaderValue::from_static(concat!("webfilter/", env!("CARGO_PKG_VERSION"))));
     for (k, v) in headers {
         if let (Ok(k), Ok(v)) = (http::HeaderName::from_bytes(k.as_bytes()), http::HeaderValue::from_str(v)) {
             req.headers_mut().insert(k, v);
@@ -338,7 +336,9 @@ pub async fn fetch(
         let data = if enc.is_empty() {
             raw
         } else {
-            crate::proxy::body::decode(&raw, enc, limit).map(bytes::Bytes::from).ok_or_else(|| io::Error::other("undecodable body"))?
+            crate::proxy::body::decode(&raw, enc, limit)
+                .map(bytes::Bytes::from)
+                .ok_or_else(|| io::Error::other("undecodable body"))?
         };
         Ok((parts.status, parts.headers, data))
     };

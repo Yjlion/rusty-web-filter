@@ -50,7 +50,11 @@ pub fn render_pac(proxy_host: &str, proxy_port: u16, direct_hosts: &[String], di
         if e.contains('*') {
             b.push_str(&format!("  if (shExpMatch(host, {})) {{ return \"DIRECT\"; }}\n", q(e)));
         } else {
-            b.push_str(&format!("  if (shExpMatch(host, {}) || shExpMatch(host, {})) {{ return \"DIRECT\"; }}\n", q(e), q(&format!("*.{e}"))));
+            b.push_str(&format!(
+                "  if (shExpMatch(host, {}) || shExpMatch(host, {})) {{ return \"DIRECT\"; }}\n",
+                q(e),
+                q(&format!("*.{e}"))
+            ));
         }
     }
     b.push_str(&format!("\n  return {};\n}}\n", q(&format!("PROXY {proxy_host}:{proxy_port}"))));
@@ -75,7 +79,12 @@ pub async fn pac(State(s): State<Arc<MgmtServer>>, headers: HeaderMap) -> Respon
 mod tests {
     #[test]
     fn pac() {
-        let p = super::render_pac("10.0.0.1", 8080, &["school.edu".into(), "*.bank.com".into()], &["192.0.2.0/24".into(), "2001:db8::1".into()]);
+        let p = super::render_pac(
+            "10.0.0.1",
+            8080,
+            &["school.edu".into(), "*.bank.com".into()],
+            &["192.0.2.0/24".into(), "2001:db8::1".into()],
+        );
         assert!(p.contains("return \"PROXY 10.0.0.1:8080\";"));
         assert!(p.contains("isInNet(host, \"192.0.2.0\", \"255.255.255.0\")"));
         assert!(p.contains("shExpMatch(host, \"*.school.edu\")"));

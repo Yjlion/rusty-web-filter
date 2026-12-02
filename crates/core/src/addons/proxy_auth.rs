@@ -120,7 +120,8 @@ impl Addon for ProxyAuth {
             return;
         }
         if !self.valid_headers(&f.req_headers) {
-            let mut r = FlowResponse::new(StatusCode::PROXY_AUTHENTICATION_REQUIRED, "text/plain", "Proxy Authentication Required");
+            let mut r =
+                FlowResponse::new(StatusCode::PROXY_AUTHENTICATION_REQUIRED, "text/plain", "Proxy Authentication Required");
             r.headers.insert(http::header::PROXY_AUTHENTICATE, HeaderValue::from_static("Basic realm=\"WebFilter Proxy\""));
             f.response = Some(r);
         }

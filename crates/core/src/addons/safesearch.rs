@@ -298,7 +298,10 @@ mod tests {
         assert!(inject_param(&mut u, "safe", "active"));
         assert_eq!(u.query(), Some("q=cats&hl=en&safe=active"));
         assert!(!inject_param(&mut u, "safe", "active"));
-        assert_eq!(inject_cookie("a=1; safesearch=off; safesearch=x", "safesearch", "strict"), ("a=1; safesearch=strict".into(), true));
+        assert_eq!(
+            inject_cookie("a=1; safesearch=off; safesearch=x", "safesearch", "strict"),
+            ("a=1; safesearch=strict".into(), true)
+        );
         assert_eq!(inject_cookie("safesearch=strict", "safesearch", "strict"), ("safesearch=strict".into(), false));
         assert_eq!(inject_cookie("", "k", "v"), ("k=v".into(), true));
     }

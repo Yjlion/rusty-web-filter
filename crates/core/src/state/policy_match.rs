@@ -71,8 +71,7 @@ pub fn match_policy<P: AsRef<Policy>>(
         inactive_policies: vec![],
     };
     let Some(addr) = parse_client_ip(client_ip) else { return result };
-    let inactive: Vec<String> =
-        policies.iter().map(AsRef::as_ref).filter(|p| !usable(p, now)).map(|p| p.name.clone()).collect();
+    let inactive: Vec<String> = policies.iter().map(AsRef::as_ref).filter(|p| !usable(p, now)).map(|p| p.name.clone()).collect();
     let done = |idx: usize, tier: MatchTier, source: String, mac: &str| PolicyMatch {
         policy_index: idx as i64,
         policy_name: policies[idx].as_ref().name.clone(),
@@ -175,7 +174,8 @@ mod tests {
     fn tiers() {
         let mut mac = p("mac", &["10.0.0.0/8"]);
         mac.source_macs = vec!["aa:bb:cc:dd:ee:ff".into()];
-        let ps = vec![p("default", &[]), p("wide", &["10.0.0.0/8"]), p("narrow", &["10.1.0.0/16"]), p("exact", &["10.1.2.3"]), mac];
+        let ps =
+            vec![p("default", &[]), p("wide", &["10.0.0.0/8"]), p("narrow", &["10.1.0.0/16"]), p("exact", &["10.1.2.3"]), mac];
         let lookup = |ip: &str| if ip == "10.9.9.9" { "aa:bb:cc:dd:ee:ff".to_string() } else { String::new() };
         let m = match_policy(&ps, "10.1.2.3", now(), Some(&lookup));
         assert_eq!((m.policy_name.as_str(), m.tier), ("exact", MatchTier::ExactIp));

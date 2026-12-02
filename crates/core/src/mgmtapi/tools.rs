@@ -33,7 +33,8 @@ async fn get(url: &str, limit: usize) -> Result<(http::HeaderMap, bytes::Bytes),
 }
 
 fn detections(s: &Scores) -> Vec<Value> {
-    let mut rows = vec![("porn", s.porn), ("hentai", s.hentai), ("sexy", s.sexy), ("drawings", s.drawings), ("neutral", s.neutral)];
+    let mut rows =
+        vec![("porn", s.porn), ("hentai", s.hentai), ("sexy", s.sexy), ("drawings", s.drawings), ("neutral", s.neutral)];
     rows.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
     rows.into_iter().map(|(c, v)| json!({"class": c, "score": v})).collect()
 }
@@ -41,7 +42,9 @@ fn detections(s: &Scores) -> Vec<Value> {
 async fn scan_image(url: &str, body: bytes::Bytes, threshold: f64) -> Value {
     match tokio::task::spawn_blocking(move || score_detailed(&body)).await.ok().flatten() {
         None => json!({"type": "image", "url": url, "error": "image could not be decoded or classified"}),
-        Some(s) => json!({"type": "image", "url": url, "nsfw": s.nsfw() >= threshold, "score": s.nsfw(), "threshold": threshold, "detections": detections(&s)}),
+        Some(s) => {
+            json!({"type": "image", "url": url, "nsfw": s.nsfw() >= threshold, "score": s.nsfw(), "threshold": threshold, "detections": detections(&s)})
+        }
     }
 }
 
@@ -147,7 +150,10 @@ pub async fn youtube(body: Bytes) -> Response {
     };
     let mut r = json!({"kind": kind, "video_id": video, "channel": channel, "url": u});
     if kind == "video" {
-        let oembed = format!("https://www.youtube.com/oembed?url={}&format=json", url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>());
+        let oembed = format!(
+            "https://www.youtube.com/oembed?url={}&format=json",
+            url::form_urlencoded::byte_serialize(u.as_bytes()).collect::<String>()
+        );
         match get(&oembed, 1 << 20).await.and_then(|(_, b)| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
             Ok(o) => {
                 for k in ["title", "author_name", "author_url", "thumbnail_url"] {
@@ -175,7 +181,11 @@ pub async fn doh(State(s): S, body: Bytes) -> Response {
         return json_error(StatusCode::BAD_REQUEST, "domain is required");
     }
     let server = if p.server.trim().is_empty() {
-        s.rt.policies().iter().map(|p| p.doh.server.trim().to_string()).find(|s| !s.is_empty()).unwrap_or_else(|| "https://1.1.1.3/dns-query".into())
+        s.rt.policies()
+            .iter()
+            .map(|p| p.doh.server.trim().to_string())
+            .find(|s| !s.is_empty())
+            .unwrap_or_else(|| "https://1.1.1.3/dns-query".into())
     } else {
         p.server.trim().to_string()
     };
@@ -208,7 +218,9 @@ pub struct DeepQuery {
 pub async fn classifier_health(Query(q): Query<DeepQuery>) -> Response {
     let deep = q.deep.is_some_and(|d| d == "1" || d.eq_ignore_ascii_case("true"));
     let image = match tokio::task::spawn_blocking(crate::classify::image::warm_up).await.unwrap_or(Err("panicked".into())) {
-        Ok(()) => json!({"status": "available", "available": true, "detail": "embedded image classifier model loaded successfully"}),
+        Ok(()) => {
+            json!({"status": "available", "available": true, "detail": "embedded image classifier model loaded successfully"})
+        }
         Err(e) => json!({"status": "load_failed", "available": false, "detail": e}),
     };
     let _ = Model::embedded();
@@ -247,7 +259,14 @@ fn simulate_url(s: &MgmtServer, p: &Policy, raw: &str) -> (Vec<Value>, &'static 
     let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
     let url = parsed.to_string();
     if p.mitm.mode == MitmMode::Include && !p.mitm.sites.iter().any(|pat| url_matches(&host, &url, pat)) {
-        return (vec![decision("mitm_control", "passthrough", "MITM include mode does not list this host; it is spliced without inspection")], "passthrough");
+        return (
+            vec![decision(
+                "mitm_control",
+                "passthrough",
+                "MITM include mode does not list this host; it is spliced without inspection",
+            )],
+            "passthrough",
+        );
     }
     let mut out = vec![];
     let uf = &p.url_filter;
@@ -288,10 +307,18 @@ fn simulate_url(s: &MgmtServer, p: &Policy, raw: &str) -> (Vec<Value>, &'static 
         out.push(decision("youtube", "would_inspect", "YouTube filtering is enabled for this policy"));
     }
     if p.text_classifier.enabled {
-        out.push(decision("text_classifier", "would_inspect_response", "text classifier runs after the response body is available"));
+        out.push(decision(
+            "text_classifier",
+            "would_inspect_response",
+            "text classifier runs after the response body is available",
+        ));
     }
     if p.image_classifier.enabled {
-        out.push(decision("image_classifier", "would_inspect_response", "image classifier runs after image or inline-image response content is available"));
+        out.push(decision(
+            "image_classifier",
+            "would_inspect_response",
+            "image classifier runs after image or inline-image response content is available",
+        ));
     }
     (out, "ok")
 }
@@ -337,7 +364,10 @@ mod tests {
         let cap = |re: &Regex, s: &str| re.captures(s).map(|c| c[1].to_string());
         assert_eq!(cap(&YT_VIDEO, "https://www.youtube.com/watch?feature=x&v=dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
         assert_eq!(cap(&YT_VIDEO, "https://youtu.be/dQw4w9WgXcQ").as_deref(), Some("dQw4w9WgXcQ"));
-        assert_eq!(cap(&YT_CHANNEL, "https://youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa").as_deref(), Some("UCaaaaaaaaaaaaaaaaaaaaaa"));
+        assert_eq!(
+            cap(&YT_CHANNEL, "https://youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa").as_deref(),
+            Some("UCaaaaaaaaaaaaaaaaaaaaaa")
+        );
         assert_eq!(cap(&YT_HANDLE, "https://www.youtube.com/@some.one").as_deref(), Some("@some.one"));
         assert!(cap(&YT_CUSTOM, "https://www.youtube.com/user/foo").is_some());
         assert!(IMG_SRC.is_match("<img alt=x src='a.png'>"));

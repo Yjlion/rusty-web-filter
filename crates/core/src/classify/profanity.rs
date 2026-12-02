@@ -18,15 +18,64 @@ macro_rules! lists {
 }
 
 static WORD_LISTS: &[(&str, &str)] = lists!(
-    "ar", "cs", "da", "de", "en", "eo", "es", "fa", "fi", "fil", "fr-CA-u-sd-caqc", "fr", "hi", "hu", "it", "ja", "kab",
-    "ko", "nl", "no", "pl", "pt", "ru", "sv", "th", "tlh", "tr", "zh"
+    "ar",
+    "cs",
+    "da",
+    "de",
+    "en",
+    "eo",
+    "es",
+    "fa",
+    "fi",
+    "fil",
+    "fr-CA-u-sd-caqc",
+    "fr",
+    "hi",
+    "hu",
+    "it",
+    "ja",
+    "kab",
+    "ko",
+    "nl",
+    "no",
+    "pl",
+    "pt",
+    "ru",
+    "sv",
+    "th",
+    "tlh",
+    "tr",
+    "zh"
 );
 
 /// Entries whose meaning in ordinary text overwhelms the slur.
 const SKIPPED: &[&str] = &[
-    "es:asesinato", "es:asno", "es:trio", "es:nazi", "nl:del", "nl:gat", "nl:hol", "nl:pot", "nl:paal", "nl:poot",
-    "nl:knor", "sv:sås", "sv:hård", "pt:mama", "pt:saco", "fi:pano", "fi:muna", "it:fava", "it:biga", "it:mona",
-    "it:topa", "tr:am", "tr:amı", "ru:gol", "ru:byk", "hu:fing",
+    "es:asesinato",
+    "es:asno",
+    "es:trio",
+    "es:nazi",
+    "nl:del",
+    "nl:gat",
+    "nl:hol",
+    "nl:pot",
+    "nl:paal",
+    "nl:poot",
+    "nl:knor",
+    "sv:sås",
+    "sv:hård",
+    "pt:mama",
+    "pt:saco",
+    "fi:pano",
+    "fi:muna",
+    "it:fava",
+    "it:biga",
+    "it:mona",
+    "it:topa",
+    "tr:am",
+    "tr:amı",
+    "ru:gol",
+    "ru:byk",
+    "hu:fing",
 ];
 
 fn is_letter(c: char) -> bool {
@@ -48,7 +97,10 @@ fn is_symbol(c: char) -> bool {
 /// Scripts written without spaces between words.
 pub fn is_unspaced(c: char) -> bool {
     (c as u32) >= 0x0e00
-        && matches!(c.script(), Script::Han | Script::Hiragana | Script::Katakana | Script::Thai | Script::Lao | Script::Khmer | Script::Myanmar)
+        && matches!(
+            c.script(),
+            Script::Han | Script::Hiragana | Script::Katakana | Script::Thai | Script::Lao | Script::Khmer | Script::Myanmar
+        )
 }
 
 pub fn has_unspaced(s: &str) -> bool {
@@ -263,7 +315,11 @@ impl Matcher {
             sel.insert("en".into());
         }
         let ex: BTreeSet<String> = extra.iter().map(|w| w.trim().to_lowercase()).filter(|w| !w.is_empty()).collect();
-        let key = format!("{}\0{}", sel.iter().cloned().collect::<Vec<_>>().join(","), ex.iter().cloned().collect::<Vec<_>>().join("\0"));
+        let key = format!(
+            "{}\0{}",
+            sel.iter().cloned().collect::<Vec<_>>().join(","),
+            ex.iter().cloned().collect::<Vec<_>>().join("\0")
+        );
         if let Some(m) = CACHE.lock().get(&key) {
             return m.clone();
         }

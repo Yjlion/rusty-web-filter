@@ -76,9 +76,7 @@ pub fn validate_settings(s: &GlobalSettings) -> Result<(), SettingsError> {
         return Err(SettingsError::validation("Set a password before enabling authentication."));
     }
     if s.proxy_auth_enabled && s.proxy_auth_password_hash.is_empty() {
-        return Err(SettingsError::validation(
-            "Set a proxy auth password before enabling proxy authentication.",
-        ));
+        return Err(SettingsError::validation("Set a proxy auth password before enabling proxy authentication."));
     }
     crate::capture::validate_tun_config(&s.tun2socks).map_err(SettingsError::Validation)?;
     crate::capture::validate_gateway_config(&s.gateway, s.mgmt_port).map_err(SettingsError::Validation)?;
@@ -88,9 +86,7 @@ pub fn validate_settings(s: &GlobalSettings) -> Result<(), SettingsError> {
 fn validate_mgmt_tls(s: &GlobalSettings) -> Result<(), SettingsError> {
     let (cert, key) = (s.mgmt_cert_file.trim(), s.mgmt_key_file.trim());
     if cert.is_empty() != key.is_empty() {
-        return Err(SettingsError::validation(
-            "Set both mgmt_cert_file and mgmt_key_file, or neither (to use the built-in CA).",
-        ));
+        return Err(SettingsError::validation("Set both mgmt_cert_file and mgmt_key_file, or neither (to use the built-in CA)."));
     }
     if cert.is_empty() {
         return Ok(());

@@ -140,10 +140,7 @@ impl CategoryStore {
     }
 
     fn index(&self) -> serde_json::Map<String, serde_json::Value> {
-        std::fs::read(self.base().join("index.json"))
-            .ok()
-            .and_then(|d| serde_json::from_slice(&d).ok())
-            .unwrap_or_default()
+        std::fs::read(self.base().join("index.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
     }
 
     pub fn list(&self) -> Vec<CategoryMeta> {
@@ -220,7 +217,8 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("porn")).unwrap();
         std::fs::write(dir.path().join("porn/domains"), "# c\nbad.com\nEvil.org\n").unwrap();
         std::fs::create_dir_all(dir.path().join("bank")).unwrap();
-        let mut gz = flate2::write::GzEncoder::new(std::fs::File::create(dir.path().join("bank/domains.gz")).unwrap(), Default::default());
+        let mut gz =
+            flate2::write::GzEncoder::new(std::fs::File::create(dir.path().join("bank/domains.gz")).unwrap(), Default::default());
         gz.write_all(b"chase.com\n").unwrap();
         gz.finish().unwrap();
         let s = CategoryStore::new(dir.path());
@@ -251,8 +249,20 @@ mod tests {
 
 pub const DEFAULT_LIST_BASE_URL: &str = "https://dbl.ipfire.org/lists/";
 pub const KNOWN_REMOTE_CATEGORIES: &[&str] = &[
-    "ads", "dating", "doh", "gambling", "games", "malware", "phishing", "piracy", "porn", "shopping", "smart-tv", "social",
-    "streaming", "violence",
+    "ads",
+    "dating",
+    "doh",
+    "gambling",
+    "games",
+    "malware",
+    "phishing",
+    "piracy",
+    "porn",
+    "shopping",
+    "smart-tv",
+    "social",
+    "streaming",
+    "violence",
 ];
 const MAX_CATEGORY_BYTES: usize = 64 << 20;
 static INDEX_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -351,7 +361,8 @@ impl CategoryStore {
         if count == 0 {
             return Err(format!("download {url}: list is empty"));
         }
-        let meta = CategoryMeta { name: name.into(), count, updated: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string() };
+        let meta =
+            CategoryMeta { name: name.into(), count, updated: chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string() };
         {
             let _g = INDEX_LOCK.lock();
             let mut doc = read_index(&dir);

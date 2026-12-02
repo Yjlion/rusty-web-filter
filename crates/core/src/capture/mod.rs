@@ -79,11 +79,12 @@ impl CaptureManager {
         st.cfg = want.clone();
         st.last_error.clear();
         if let Some(cfg) = want
-            && let Err(e) = self.start_tun(&mut st, &cfg) {
-                tracing::warn!("tun: capture not started: {e}");
-                st.last_error = e;
-                Self::stop_tun(&mut st);
-            }
+            && let Err(e) = self.start_tun(&mut st, &cfg)
+        {
+            tracing::warn!("tun: capture not started: {e}");
+            st.last_error = e;
+            Self::stop_tun(&mut st);
+        }
         self.snapshot_tun(&st, cfg);
     }
 
@@ -94,7 +95,12 @@ impl CaptureManager {
         }
         validate_tun_config(cfg)?;
         let address: std::net::Ipv4Addr = cfg.tun_address.parse().map_err(|_| "tun_address must be IPv4")?;
-        let settings = tun::TunSettings { name: cfg.device_name.clone(), address, prefix: tun::netmask_prefix(&cfg.tun_netmask), ipv6: cfg.ipv6 };
+        let settings = tun::TunSettings {
+            name: cfg.device_name.clone(),
+            address,
+            prefix: tun::netmask_prefix(&cfg.tun_netmask),
+            ipv6: cfg.ipv6,
+        };
         if cfg!(target_os = "linux") {
             // Pre-clean: `ip rule add` is additive, and a crashed run may
             // have left rules selecting a dead device.
@@ -164,11 +170,12 @@ impl CaptureManager {
         st.cfg = want.clone();
         st.last_error.clear();
         if want.is_some()
-            && let Err(e) = self.start_gateway(&mut st, cfg, mgmt_port).await {
-                tracing::warn!("gateway: not started: {e}");
-                st.last_error = e;
-                self.stop_gateway(&mut st).await;
-            }
+            && let Err(e) = self.start_gateway(&mut st, cfg, mgmt_port).await
+        {
+            tracing::warn!("gateway: not started: {e}");
+            st.last_error = e;
+            self.stop_gateway(&mut st).await;
+        }
         self.snapshot_gw(&st, cfg);
     }
 
@@ -191,7 +198,13 @@ impl CaptureManager {
             return Err(e);
         }
         st.listener_entry = entry.clone();
-        let port = self.listeners.bound().into_iter().find(|b| b.entry == entry).map(|b| b.addr.port()).ok_or("transparent listener missing")?;
+        let port = self
+            .listeners
+            .bound()
+            .into_iter()
+            .find(|b| b.entry == entry)
+            .map(|b| b.addr.port())
+            .ok_or("transparent listener missing")?;
         let mut sysctl = gateway::SysctlSaver::new("/proc/sys");
         let res = gateway::apply_sysctls(&mut sysctl, cfg);
         st.sysctl = Some(sysctl);
@@ -307,7 +320,9 @@ pub fn validate_gateway_config(cfg: &GatewayConfig, mgmt_port: u16) -> Result<()
             return Err(format!("gateway intercept_ports must not include the management port {p}"));
         }
     }
-    for (name, list) in [("client_cidrs", &cfg.client_cidrs), ("bypass_cidrs", &cfg.bypass_cidrs), ("exempt_clients", &cfg.exempt_clients)] {
+    for (name, list) in
+        [("client_cidrs", &cfg.client_cidrs), ("bypass_cidrs", &cfg.bypass_cidrs), ("exempt_clients", &cfg.exempt_clients)]
+    {
         for c in list {
             if c.parse::<ipnet::IpNet>().is_err() && c.parse::<IpAddr>().is_err() {
                 return Err(format!("gateway {name} contains invalid CIDR {c:?}"));

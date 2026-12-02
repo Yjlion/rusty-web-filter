@@ -85,15 +85,20 @@ fn is_comment_item(item: &Value) -> bool {
 }
 
 fn is_comment_continuation(ep: &Value) -> bool {
-    ["reloadContinuationItemsCommand", "appendContinuationItemsAction", "appendContinuationItemsCommand", "replaceContinuationItemsCommand"]
-        .iter()
-        .filter_map(|k| ep.get(*k).filter(|v| v.is_object()))
-        .any(|cmd| {
-            let target = s(Some(cmd), "targetId");
-            target == "comments-section"
-                || target.starts_with("comment-")
-                || cmd.get("continuationItems").and_then(Value::as_array).is_some_and(|items| items.iter().any(is_comment_item))
-        })
+    [
+        "reloadContinuationItemsCommand",
+        "appendContinuationItemsAction",
+        "appendContinuationItemsCommand",
+        "replaceContinuationItemsCommand",
+    ]
+    .iter()
+    .filter_map(|k| ep.get(*k).filter(|v| v.is_object()))
+    .any(|cmd| {
+        let target = s(Some(cmd), "targetId");
+        target == "comments-section"
+            || target.starts_with("comment-")
+            || cmd.get("continuationItems").and_then(Value::as_array).is_some_and(|items| items.iter().any(is_comment_item))
+    })
 }
 
 pub fn strip_comments(data: &mut Value) -> bool {
@@ -136,7 +141,8 @@ pub fn block_player_response(pr: &mut Value, p: &Policy) -> Option<String> {
         return None;
     }
     let label = if author.is_empty() { id } else { author };
-    let msg = if p.block_page.message.is_empty() { "This video is blocked by your network policy." } else { &p.block_page.message };
+    let msg =
+        if p.block_page.message.is_empty() { "This video is blocked by your network policy." } else { &p.block_page.message };
     let obj = pr.as_object_mut()?;
     obj.insert(
         "playabilityStatus".into(),
@@ -257,14 +263,16 @@ impl Addon for YouTubeFilter {
                         let meta = data.pointer("/metadata/channelMetadataRenderer");
                         let id = s(meta, "externalId").to_string();
                         let title = s(meta, "title").to_string();
-                        let handle = OWNER_HANDLE.captures(s(meta, "vanityChannelUrl")).map(|c| c[1].to_string()).unwrap_or_default();
+                        let handle =
+                            OWNER_HANDLE.captures(s(meta, "vanityChannelUrl")).map(|c| c[1].to_string()).unwrap_or_default();
                         let reason = if !id.is_empty() || !title.is_empty() || !handle.is_empty() {
                             is_blocked(&id, &title, &handle, yt).then(|| {
                                 let label = [title, handle, id].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
                                 format!("YouTube channel '{label}' blocked by policy")
                             })
                         } else {
-                            (yt.mode == YouTubeMode::Whitelist && yt.block_home).then(|| "YouTube home/feed blocked (whitelist mode)".to_string())
+                            (yt.mode == YouTubeMode::Whitelist && yt.block_home)
+                                .then(|| "YouTube home/feed blocked (whitelist mode)".to_string())
                         };
                         if let Some(r) = reason {
                             let rc = data.get("responseContext").cloned().unwrap_or(Value::Object(Map::new()));
@@ -314,7 +322,10 @@ impl Addon for YouTubeFilter {
                         let label = [name, handle, id].into_iter().find(|x| !x.is_empty()).unwrap_or_default();
                         block = Some((format!("YouTube channel '{label}' blocked by policy"), true));
                     }
-                } else if (path.is_empty() || path == "/" || path.starts_with("/feed")) && yt.mode == YouTubeMode::Whitelist && yt.block_home {
+                } else if (path.is_empty() || path == "/" || path.starts_with("/feed"))
+                    && yt.mode == YouTubeMode::Whitelist
+                    && yt.block_home
+                {
                     block = Some(("YouTube home page blocked (whitelist mode)".into(), true));
                 }
             }
@@ -358,7 +369,10 @@ mod tests {
             "results": {"results": {"contents": [{"videoPrimaryInfoRenderer": {}}, {"itemSectionRenderer": {"sectionIdentifier": "comment-item-section"}}]}}}},
             "onResponseReceivedEndpoints": [{"reloadContinuationItemsCommand": {"targetId": "comments-section"}}, {"x": 1}]});
         assert!(strip_comments(&mut next));
-        assert_eq!(next.pointer("/contents/twoColumnWatchNextResults/results/results/contents").unwrap().as_array().unwrap().len(), 1);
+        assert_eq!(
+            next.pointer("/contents/twoColumnWatchNextResults/results/results/contents").unwrap().as_array().unwrap().len(),
+            1
+        );
         assert_eq!(next["onResponseReceivedEndpoints"].as_array().unwrap().len(), 1);
         assert!(strip_sidebar(&mut next));
         assert!(next.pointer("/contents/twoColumnWatchNextResults/secondaryResults").is_none());

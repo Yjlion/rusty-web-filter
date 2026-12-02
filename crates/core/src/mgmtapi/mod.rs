@@ -50,8 +50,17 @@ pub fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
 
 pub const MANAGED_LOCKED_MSG: &str = "Settings are managed by your organization and cannot be changed here.";
 
-const PUBLIC_PATHS: &[&str] =
-    &["/login.html", "/api/login", "/api/logout", "/api/auth-status", "/api/version", "/proxy.pac", "/wpad.dat", "/wpad.da", "/health"];
+const PUBLIC_PATHS: &[&str] = &[
+    "/login.html",
+    "/api/login",
+    "/api/logout",
+    "/api/auth-status",
+    "/api/version",
+    "/proxy.pac",
+    "/wpad.dat",
+    "/wpad.da",
+    "/health",
+];
 const WEB_UI_OFF_PATHS: &[&str] = &["/proxy.pac", "/wpad.dat", "/wpad.da", "/api/ca-cert", "/health"];
 
 pub const SESSION_COOKIE: &str = "wf_session";
@@ -99,7 +108,9 @@ impl MgmtServer {
     }
 
     pub fn router(self: &Arc<Self>) -> Router {
-        let locked = |r: axum::routing::MethodRouter<Arc<MgmtServer>>| r.route_layer(middleware::from_fn_with_state(self.clone(), require_unlocked));
+        let locked = |r: axum::routing::MethodRouter<Arc<MgmtServer>>| {
+            r.route_layer(middleware::from_fn_with_state(self.clone(), require_unlocked))
+        };
         Router::new()
             .route("/api/version", get(routes::version))
             .route("/api/auth-status", get(routes::auth_status))
@@ -187,7 +198,8 @@ pub struct TlsConn;
 fn mgmt_tls_config(rt: &Runtime, s: &crate::models::GlobalSettings) -> std::io::Result<rustls::ServerConfig> {
     let alpn: &[&[u8]] = &[b"h2", b"http/1.1"];
     if !s.mgmt_cert_file.trim().is_empty() {
-        let ck = crate::certs::load_key_pair_files(s.mgmt_cert_file.trim(), s.mgmt_key_file.trim()).map_err(std::io::Error::other)?;
+        let ck =
+            crate::certs::load_key_pair_files(s.mgmt_cert_file.trim(), s.mgmt_key_file.trim()).map_err(std::io::Error::other)?;
         let mut cfg = rustls::ServerConfig::builder_with_provider(crate::certs::crypto_provider())
             .with_safe_default_protocol_versions()
             .map_err(std::io::Error::other)?
@@ -196,7 +208,8 @@ fn mgmt_tls_config(rt: &Runtime, s: &crate::models::GlobalSettings) -> std::io::
         cfg.alpn_protocols = alpn.iter().map(|a| a.to_vec()).collect();
         return Ok(cfg);
     }
-    let fallback = if s.mgmt_host.is_empty() || s.mgmt_host == "0.0.0.0" || s.mgmt_host == "::" { "127.0.0.1" } else { &s.mgmt_host };
+    let fallback =
+        if s.mgmt_host.is_empty() || s.mgmt_host == "0.0.0.0" || s.mgmt_host == "::" { "127.0.0.1" } else { &s.mgmt_host };
     Ok(crate::certs::server_tls_config(rt.leaf_issuer.clone(), fallback, alpn))
 }
 
@@ -213,7 +226,12 @@ async fn web_ui_gate(State(s): State<Arc<MgmtServer>>, req: Request, next: Next)
 async fn auth_middleware(State(s): State<Arc<MgmtServer>>, req: Request, next: Next) -> Response {
     let cfg = s.rt.settings();
     let path = req.uri().path().to_string();
-    if !cfg.auth_enabled || cfg.password_hash.is_empty() || PUBLIC_PATHS.contains(&path.as_str()) || path.ends_with(".css") || path.ends_with(".js") {
+    if !cfg.auth_enabled
+        || cfg.password_hash.is_empty()
+        || PUBLIC_PATHS.contains(&path.as_str())
+        || path.ends_with(".css")
+        || path.ends_with(".js")
+    {
         return next.run(req).await;
     }
     if path == "/metrics" && !cfg.metrics_token.is_empty() {

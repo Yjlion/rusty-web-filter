@@ -97,7 +97,8 @@ pub async fn read_request_head<R: AsyncBufReadExt + Unpin>(r: &mut R) -> std::io
         }
     }
     req.preview = req.header("Preview").and_then(|v| v.trim().parse().ok());
-    req.allow_204 = req.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("Allow")).any(|(_, v)| v.split(',').any(|t| t.trim() == "204"));
+    req.allow_204 =
+        req.headers.iter().filter(|(k, _)| k.eq_ignore_ascii_case("Allow")).any(|(_, v)| v.split(',').any(|t| t.trim() == "204"));
     let entries = parse_encapsulated(req.header("Encapsulated").unwrap_or("")).map_err(std::io::Error::other)?;
     for (i, (name, off)) in entries.iter().enumerate() {
         if matches!(name.as_str(), "req-body" | "res-body" | "opt-body" | "null-body") {
@@ -105,7 +106,10 @@ pub async fn read_request_head<R: AsyncBufReadExt + Unpin>(r: &mut R) -> std::io
             break;
         }
         let next = entries.get(i + 1).ok_or_else(|| std::io::Error::other(format!("Encapsulated part {name:?} is unbounded")))?.1;
-        let len = next.checked_sub(*off).filter(|l| *l <= MAX_HEADER_BYTES).ok_or_else(|| std::io::Error::other("bad Encapsulated length"))?;
+        let len = next
+            .checked_sub(*off)
+            .filter(|l| *l <= MAX_HEADER_BYTES)
+            .ok_or_else(|| std::io::Error::other("bad Encapsulated length"))?;
         let mut buf = vec![0u8; len];
         r.read_exact(&mut buf).await?;
         match name.as_str() {
@@ -128,7 +132,8 @@ pub async fn read_chunked<R: AsyncBufReadExt + Unpin>(r: &mut R, limit: usize) -
             Some((s, e)) => (s, e),
             None => (line.as_str(), ""),
         };
-        let size = usize::from_str_radix(size.trim(), 16).map_err(|_| std::io::Error::other(format!("bad chunk size {size:?}")))?;
+        let size =
+            usize::from_str_radix(size.trim(), 16).map_err(|_| std::io::Error::other(format!("bad chunk size {size:?}")))?;
         if size == 0 {
             loop {
                 if read_line(r, 1024).await?.is_empty() {
@@ -193,7 +198,11 @@ pub fn render_reply(code: u16, istag: &str, reply: &IcapReply) -> Vec<u8> {
     let mut head = format!("ICAP/1.0 {code} {}\r\nISTag: {istag}\r\n", reason(code));
     let (encap, parts, body): (String, Vec<u8>, Option<&[u8]>) = match reply {
         IcapReply::Request(h, b) => {
-            let e = if b.is_some() { format!("req-hdr=0, req-body={}", h.len()) } else { format!("req-hdr=0, null-body={}", h.len()) };
+            let e = if b.is_some() {
+                format!("req-hdr=0, req-body={}", h.len())
+            } else {
+                format!("req-hdr=0, null-body={}", h.len())
+            };
             (e, h.clone(), b.as_deref())
         }
         IcapReply::Response(h, b) => (format!("res-hdr=0, res-body={}", h.len()), h.clone(), Some(b.as_slice())),
@@ -287,7 +296,11 @@ fn render_req_head(method: &Method, target: &str, h: &HeaderMap, body_len: Optio
 }
 
 fn render_res_head(status: u16, reason: &str, h: &HeaderMap, body_len: usize) -> Vec<u8> {
-    let reason = if reason.is_empty() { StatusCode::from_u16(status).ok().and_then(|s| s.canonical_reason()).unwrap_or("") } else { reason };
+    let reason = if reason.is_empty() {
+        StatusCode::from_u16(status).ok().and_then(|s| s.canonical_reason()).unwrap_or("")
+    } else {
+        reason
+    };
     let mut s = format!("HTTP/1.1 {status} {reason}\r\n");
     write_headers(&mut s, h, Some(body_len));
     s.into_bytes()
@@ -327,11 +340,19 @@ impl Service {
     async fn request_phase(&self, ireq: &IcapRequest) -> Option<Txn> {
         let mut head = parse_req_head(ireq.req_head.as_deref()?)?;
         let url = absolute_url(&head, &ireq.uri)?;
-        let client_ip = if self.cfg.trust_client_ip_header { ireq.client_ip() } else { None }.unwrap_or_else(|| self.peer_ip.clone());
+        let client_ip =
+            if self.cfg.trust_client_ip_header { ireq.client_ip() } else { None }.unwrap_or_else(|| self.peer_ip.clone());
         let mut flow = Flow::new(self.engine.rt.clone(), head.method.clone(), url);
         flow.client_ip = client_ip;
         flow.frontend = Frontend::Icap;
-        let mut txn = Txn { flow, req: HttpReqHead { method: head.method.clone(), target: head.target.clone(), headers: HeaderMap::new() }, request_modified: false, blocked: false, finished: false, header_change: None };
+        let mut txn = Txn {
+            flow,
+            req: HttpReqHead { method: head.method.clone(), target: head.target.clone(), headers: HeaderMap::new() },
+            request_modified: false,
+            blocked: false,
+            finished: false,
+            header_change: None,
+        };
         if head.method == Method::CONNECT {
             // Only host-level rules can decide a tunnel.
             let host = txn.flow.host();
@@ -403,7 +424,14 @@ impl Service {
     }
 
     /// Decide with the body so far. None = ask for the rest (100 Continue).
-    async fn decide(&self, ireq: &IcapRequest, txn: &mut Option<Txn>, body: &[u8], complete: bool, truncated: bool) -> Option<IcapReply> {
+    async fn decide(
+        &self,
+        ireq: &IcapRequest,
+        txn: &mut Option<Txn>,
+        body: &[u8],
+        complete: bool,
+        truncated: bool,
+    ) -> Option<IcapReply> {
         if txn.is_none() {
             *txn = self.request_phase(ireq).await;
         }
@@ -419,7 +447,10 @@ impl Service {
                 return None;
             }
             let b = ireq.has_body.then(|| body.to_vec());
-            return Some(IcapReply::Request(render_req_head(&t.req.method, &t.req.target, &t.req.headers, b.as_ref().map(|b| b.len())), b));
+            return Some(IcapReply::Request(
+                render_req_head(&t.req.method, &t.req.target, &t.req.headers, b.as_ref().map(|b| b.len())),
+                b,
+            ));
         }
         // RESPMOD
         let Some(res) = ireq.res_head.as_deref().and_then(parse_res_head) else { return Some(IcapReply::NoContent) };
@@ -437,7 +468,8 @@ impl Service {
             }
             return Some(IcapReply::Response(render_res_head(status, "", &h, body.len()), body.to_vec()));
         }
-        let declared = res.headers.get(http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
+        let declared =
+            res.headers.get(http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
         let wants = ireq.has_body && self.engine.pipeline.wants_response_body(&t.flow);
         if !wants || truncated || declared.is_some_and(|n| n > self.cfg.max_body_bytes) {
             // Nothing will inspect this body (or it is too large): don't pull it.
@@ -491,7 +523,6 @@ impl Service {
         let rs = if r.status.as_u16() == res.status { res.reason.as_str() } else { "" };
         Some(IcapReply::Response(render_res_head(r.status.as_u16(), rs, &h_after, out.len()), out.to_vec()))
     }
-
 }
 
 pub async fn serve<IO>(engine: Arc<Engine>, io: IO, conn: ConnInfo)

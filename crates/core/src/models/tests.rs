@@ -153,7 +153,11 @@ fn text_mode_lenient() {
 fn url_filter_category_migration() {
     use CategoryAction::*;
     let cases: Vec<(&str, UrlFilterMode, Vec<(&str, CategoryAction)>)> = vec![
-        (r#"{"mode":"blacklist","categories":["porn","gambling"]}"#, UrlFilterMode::Blacklist, vec![("porn", Block), ("gambling", Block)]),
+        (
+            r#"{"mode":"blacklist","categories":["porn","gambling"]}"#,
+            UrlFilterMode::Blacklist,
+            vec![("porn", Block), ("gambling", Block)],
+        ),
         (r#"{"mode":"whitelist","categories":["kids"]}"#, UrlFilterMode::Whitelist, vec![("kids", Allow)]),
         (r#"{"mode":"whitelist","categories":[]}"#, UrlFilterMode::Blacklist, vec![]),
         (

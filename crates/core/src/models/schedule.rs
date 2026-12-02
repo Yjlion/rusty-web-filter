@@ -104,10 +104,8 @@ impl ScheduleConfig {
         let weekday = now.weekday().num_days_from_monday() as i64;
         let hm = (now.hour() * 60 + now.minute()) as i64;
         for w in &self.active_windows {
-            let start = parse_hhmm(if w.start.is_empty() { "00:00" } else { &w.start })
-                .unwrap_or_else(|| "00:00".into());
-            let end = parse_hhmm(if w.end.is_empty() { "23:59" } else { &w.end })
-                .unwrap_or_else(|| "23:59".into());
+            let start = parse_hhmm(if w.start.is_empty() { "00:00" } else { &w.start }).unwrap_or_else(|| "00:00".into());
+            let end = parse_hhmm(if w.end.is_empty() { "23:59" } else { &w.end }).unwrap_or_else(|| "23:59".into());
             let (s, e) = (minutes(&start), minutes(&end));
             let has = |day: i64| w.days.iter().any(|d| wrap_day(*d) == day);
             if s <= e {
@@ -139,10 +137,8 @@ mod tests {
     #[test]
     fn overnight_window() {
         // 2026-11-30 is a Monday.
-        let s: ScheduleConfig = serde_json::from_str(
-            r#"{"enabled":true,"active_windows":[{"days":[0],"start":"22:00","end":"6:00"}]}"#,
-        )
-        .unwrap();
+        let s: ScheduleConfig =
+            serde_json::from_str(r#"{"enabled":true,"active_windows":[{"days":[0],"start":"22:00","end":"6:00"}]}"#).unwrap();
         assert_eq!(s.active_windows[0].end, "06:00");
         assert!(s.is_active_at(at(2026, 11, 30, 23, 0)));
         assert!(s.is_active_at(at(2026, 12, 1, 5, 59)));

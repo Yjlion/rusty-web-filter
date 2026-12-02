@@ -81,7 +81,9 @@ pub fn observe_classifier(classifier: &str, started: Instant, result: &str) {
     let secs = started.elapsed().as_secs_f64();
     {
         let mut h = R.hists.lock();
-        let e = h.entry(vec![classifier.to_string()]).or_insert_with(|| Hist { counts: vec![0; BUCKETS.len()], ..Default::default() });
+        let e = h
+            .entry(vec![classifier.to_string()])
+            .or_insert_with(|| Hist { counts: vec![0; BUCKETS.len()], ..Default::default() });
         for (i, b) in BUCKETS.iter().enumerate() {
             if secs <= *b {
                 e.counts[i] += 1;
@@ -108,13 +110,33 @@ fn labels(names: &[&str], values: &[String]) -> String {
 /// Render every family in the Prometheus text format.
 pub fn render() -> String {
     let families: &[(&str, &str, &str, &[&str])] = &[
-        ("webfilter_blocks_total", "counter", "Block decisions by the component that made them, including connection-level refusals that never reach the request pipeline.", &["component"]),
+        (
+            "webfilter_blocks_total",
+            "counter",
+            "Block decisions by the component that made them, including connection-level refusals that never reach the request pipeline.",
+            &["component"],
+        ),
         ("webfilter_build_info", "counter", "Build metadata. Always 1; the version is in the labels.", &["version"]),
-        ("webfilter_classifier_duration_seconds", "histogram", "Time spent scoring content in an NSFW classifier.", &["classifier"]),
-        ("webfilter_classifier_results_total", "counter", "Classifier outcomes: nsfw (over threshold), clean (under), or error (could not score, content passed through).", &["classifier", "result"]),
+        (
+            "webfilter_classifier_duration_seconds",
+            "histogram",
+            "Time spent scoring content in an NSFW classifier.",
+            &["classifier"],
+        ),
+        (
+            "webfilter_classifier_results_total",
+            "counter",
+            "Classifier outcomes: nsfw (over threshold), clean (under), or error (could not score, content passed through).",
+            &["classifier", "result"],
+        ),
         ("webfilter_connections_active", "gauge", "Client connections currently being served.", &[]),
         ("webfilter_connections_total", "counter", "Client connections accepted, by listener mode.", &["mode"]),
-        ("webfilter_requests_total", "counter", "Requests processed by the filtering pipeline, by final action, deciding component and policy.", &["action", "component", "policy"]),
+        (
+            "webfilter_requests_total",
+            "counter",
+            "Requests processed by the filtering pipeline, by final action, deciding component and policy.",
+            &["action", "component", "policy"],
+        ),
         ("webfilter_start_time_seconds", "gauge", "Process start time as a Unix timestamp.", &[]),
         ("webfilter_upstream_errors_total", "counter", "Upstream fetches that failed before a response was received.", &[]),
     ];

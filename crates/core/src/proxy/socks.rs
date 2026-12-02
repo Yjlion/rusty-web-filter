@@ -267,7 +267,8 @@ async fn udp_relay_loop(engine: Arc<Engine>, relay: Arc<UdpSocket>, conn: ConnIn
                 let sock = match sessions.get(&dst) {
                     Some(s) => s.clone(),
                     None => {
-                        let local: SocketAddr = if dst.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
+                        let local: SocketAddr =
+                            if dst.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
                         let Ok(s) = upstream::bind_udp(local).await else { continue };
                         let s = Arc::new(s);
                         sessions.insert(dst, s.clone());

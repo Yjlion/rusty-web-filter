@@ -167,9 +167,17 @@ mod tests {
     #[test]
     fn scores() {
         let m = Model::embedded();
-        assert!(m.score("Welcome to our gardening club. Today we discuss weather, soil, compost, and spring flowers.").unwrap() < 0.8);
-        assert!(m.score("This page advertises adult video galleries, live sex webcam shows, porn video clips, and xxx content.").unwrap() >= 0.8);
-        assert!(m.score("Browse free adult videos, live webcams, private cam shows, nude pics, and sexy videos.").unwrap() >= 0.8);
+        assert!(
+            m.score("Welcome to our gardening club. Today we discuss weather, soil, compost, and spring flowers.").unwrap() < 0.8
+        );
+        assert!(
+            m.score("This page advertises adult video galleries, live sex webcam shows, porn video clips, and xxx content.")
+                .unwrap()
+                >= 0.8
+        );
+        assert!(
+            m.score("Browse free adult videos, live webcams, private cam shows, nude pics, and sexy videos.").unwrap() >= 0.8
+        );
         let one = m.score("This page mentions nsfw content.").unwrap();
         let many = m.score("This page mentions nsfw content, adult video, porn video, and live sex webcam shows.").unwrap();
         assert!(many > one);
@@ -184,10 +192,19 @@ mod tests {
             assert!(m.score(t).unwrap() < 0.8, "{t}");
         }
         for (neutral, explicit) in [
-            ("今日は公園で散歩をして、美味しいラーメンを食べました。天気がとても良かったです。", "無修正のアダルト動画、フェラチオ、中出し、ぶっかけ、手コキ、潮吹きの動画を毎日更新。"),
-            ("今天我们去公园散步，然后吃了很好吃的面条。天气非常好。", "免费三级片、色情电影、成人电影、黄色网站、口交、肛交视频每日更新。"),
+            (
+                "今日は公園で散歩をして、美味しいラーメンを食べました。天気がとても良かったです。",
+                "無修正のアダルト動画、フェラチオ、中出し、ぶっかけ、手コキ、潮吹きの動画を毎日更新。",
+            ),
+            (
+                "今天我们去公园散步，然后吃了很好吃的面条。天气非常好。",
+                "免费三级片、色情电影、成人电影、黄色网站、口交、肛交视频每日更新。",
+            ),
             ("오늘은 공원에서 산책을 하고 맛있는 음식을 먹었습니다.", "무료 포르노 야동 섹스 몰카 하드코어 영상 매일 업데이트"),
-            ("Сегодня мы гуляли в парке и ели вкусное мороженое.", "Бесплатное порно видео, ебля, минет, анальный секс, сиськи и пизда каждый день."),
+            (
+                "Сегодня мы гуляли в парке и ели вкусное мороженое.",
+                "Бесплатное порно видео, ебля, минет, анальный секс, сиськи и пизда каждый день.",
+            ),
         ] {
             let (n, e) = (m.score(neutral).unwrap(), m.score(explicit).unwrap());
             assert!(e > n && n < 0.8, "{neutral}: {n} vs {e}");

@@ -59,7 +59,10 @@ static WIN_NETSH: LazyLock<Regex> = LazyLock::new(|| {
 static BSD_ARP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\(([0-9a-fA-F:.]+)\)\s+at\s+([0-9a-fA-F:]+)(?:\s+on\s+(\S+))?").unwrap());
 static BSD_NDP: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^([0-9a-fA-F:][0-9a-fA-F:.%a-zA-Z0-9]*:[0-9a-fA-F:.%a-zA-Z0-9]*)\s+([0-9a-fA-F]{1,2}(?::[0-9a-fA-F]{1,2}){5})\s+(\S+)").unwrap()
+    Regex::new(
+        r"^([0-9a-fA-F:][0-9a-fA-F:.%a-zA-Z0-9]*:[0-9a-fA-F:.%a-zA-Z0-9]*)\s+([0-9a-fA-F]{1,2}(?::[0-9a-fA-F]{1,2}){5})\s+(\S+)",
+    )
+    .unwrap()
 });
 
 fn parse_with(text: &str, re: &Regex, ip: usize, mac: usize, iface: Option<usize>, skip_header: bool) -> Vec<Entry> {
@@ -140,8 +143,7 @@ pub fn scan() -> Vec<Entry> {
     out
 }
 
-static CACHE: LazyLock<Mutex<(HashMap<String, String>, Option<Instant>)>> =
-    LazyLock::new(|| Mutex::new((HashMap::new(), None)));
+static CACHE: LazyLock<Mutex<(HashMap<String, String>, Option<Instant>)>> = LazyLock::new(|| Mutex::new((HashMap::new(), None)));
 
 /// MAC for `ip` from a 30-second cached neighbor table ("" if unknown).
 pub fn lookup(ip: &str) -> String {
@@ -215,9 +217,8 @@ struct OuiOverride {
     checked: Option<Instant>,
 }
 
-static OUI: LazyLock<Mutex<OuiOverride>> = LazyLock::new(|| {
-    Mutex::new(OuiOverride { path: PathBuf::from(DEFAULT_OUI_PATH), table: None, mtime: None, checked: None })
-});
+static OUI: LazyLock<Mutex<OuiOverride>> =
+    LazyLock::new(|| Mutex::new(OuiOverride { path: PathBuf::from(DEFAULT_OUI_PATH), table: None, mtime: None, checked: None }));
 
 /// Point vendor lookups at an override table ("" = default path).
 pub fn configure_oui(path: &str) {
@@ -260,11 +261,15 @@ mod tests {
 
     #[test]
     fn parsers() {
-        let l = parse_linux_ip_neigh("192.168.1.5 dev eth0 lladdr AA:BB:CC:DD:EE:FF REACHABLE\nfe80::1%eth0 dev eth0 lladdr 11:22:33:44:55:66 STALE\n10.0.0.1 dev eth0 FAILED");
+        let l = parse_linux_ip_neigh(
+            "192.168.1.5 dev eth0 lladdr AA:BB:CC:DD:EE:FF REACHABLE\nfe80::1%eth0 dev eth0 lladdr 11:22:33:44:55:66 STALE\n10.0.0.1 dev eth0 FAILED",
+        );
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].mac, "aa:bb:cc:dd:ee:ff");
         assert_eq!(l[1].ip, "fe80::1");
-        let p = parse_proc_net_arp("IP address HW type Flags HW address Mask Device\n192.168.1.9 0x1 0x2 aa:bb:cc:dd:ee:01 * wlan0\n192.168.1.10 0x1 0x0 00:00:00:00:00:00 * wlan0");
+        let p = parse_proc_net_arp(
+            "IP address HW type Flags HW address Mask Device\n192.168.1.9 0x1 0x2 aa:bb:cc:dd:ee:01 * wlan0\n192.168.1.10 0x1 0x0 00:00:00:00:00:00 * wlan0",
+        );
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].iface, "wlan0");
         let w = parse_windows_arp("  192.168.1.1          aa-bb-cc-dd-ee-02     dynamic   ");

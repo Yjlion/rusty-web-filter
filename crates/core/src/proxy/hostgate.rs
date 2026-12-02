@@ -37,9 +37,7 @@ pub fn category_verdict(cats: Option<&CategoryStore>, host: &str, cfg: &UrlFilte
         }
     }
     if cfg.mode == UrlFilterMode::Whitelist {
-        return CategoryDecision::Blocked(
-            "Site not in an allowed category or list (unlisted sites are blocked)".into(),
-        );
+        return CategoryDecision::Blocked("Site not in an allowed category or list (unlisted sites are blocked)".into());
     }
     CategoryDecision::None
 }

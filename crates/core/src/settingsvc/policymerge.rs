@@ -8,8 +8,8 @@ use crate::models::Policy;
 /// a policy directly: sub-configs take defaults for absent fields.
 pub fn merge_policy_patch(cur: &Policy, patch: &[u8]) -> Result<Policy, SettingsError> {
     let mut cur_v = serde_json::to_value(cur).expect("policy serializes");
-    let patch_v: Value = serde_json::from_slice(patch)
-        .map_err(|e| SettingsError::validation(format!("invalid policy patch: {e}")))?;
+    let patch_v: Value =
+        serde_json::from_slice(patch).map_err(|e| SettingsError::validation(format!("invalid policy patch: {e}")))?;
     let Value::Object(patch_m) = &patch_v else {
         return Err(SettingsError::validation("invalid policy patch: expected an object"));
     };

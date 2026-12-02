@@ -65,14 +65,16 @@ pub async fn login(State(s): S, tls: Option<axum::Extension<TlsConn>>, body: Byt
 
 pub async fn logout() -> Response {
     let mut r = json_response(StatusCode::OK, json!({"ok": true}));
-    r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("wf_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"));
+    r.headers_mut()
+        .insert(header::SET_COOKIE, HeaderValue::from_static("wf_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"));
     r
 }
 
 async fn port_open(port: u16) -> bool {
     for host in ["127.0.0.1", "[::1]"] {
         if let Ok(Ok(_)) =
-            tokio::time::timeout(std::time::Duration::from_millis(300), tokio::net::TcpStream::connect(format!("{host}:{port}"))).await
+            tokio::time::timeout(std::time::Duration::from_millis(300), tokio::net::TcpStream::connect(format!("{host}:{port}")))
+                .await
         {
             return true;
         }
@@ -115,7 +117,10 @@ pub async fn gateway_status(State(s): S) -> Response {
 
 /// TUN capture is built in: there is nothing to download any more.
 pub async fn tun_download() -> Response {
-    json_response(StatusCode::OK, json!({"status": "ok", "binary": {"path": "built-in", "version": VERSION, "source": "built-in"}}))
+    json_response(
+        StatusCode::OK,
+        json!({"status": "ok", "binary": {"path": "built-in", "version": VERSION, "source": "built-in"}}),
+    )
 }
 
 fn client_ip(addr: &SocketAddr) -> String {
@@ -167,7 +172,12 @@ pub async fn create_policy(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAdd
     }
 }
 
-pub async fn update_policy(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(name): Path<String>, body: Bytes) -> Response {
+pub async fn update_policy(
+    State(s): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(name): Path<String>,
+    body: Bytes,
+) -> Response {
     let p = match parse_policy(&body) {
         Ok(p) => p,
         Err(r) => return r,
@@ -251,7 +261,10 @@ pub async fn analytics(State(s): S, Query(q): Query<HoursQuery>) -> Response {
 }
 
 pub async fn wireguard_stub() -> Response {
-    json_response(StatusCode::NOT_IMPLEMENTED, json!({"enabled": false, "error": "WireGuard mode is not supported in this build"}))
+    json_response(
+        StatusCode::NOT_IMPLEMENTED,
+        json!({"enabled": false, "error": "WireGuard mode is not supported in this build"}),
+    )
 }
 
 pub async fn health(State(s): S) -> Response {
@@ -270,7 +283,8 @@ pub async fn metrics(State(s): S) -> Response {
 fn download(body: String, ctype: &'static str, filename: &str) -> Response {
     let mut r = body.into_response();
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
-    r.headers_mut().insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")).unwrap());
+    r.headers_mut()
+        .insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{filename}\"")).unwrap());
     r
 }
 
@@ -378,7 +392,11 @@ pub async fn backup(State(s): S) -> Response {
     let mut r = json_response(StatusCode::OK, doc);
     r.headers_mut().insert(
         header::CONTENT_DISPOSITION,
-        HeaderValue::from_str(&format!("attachment; filename=\"webfilter-backup-{}.json\"", chrono::Utc::now().format("%Y%m%d-%H%M%S"))).unwrap(),
+        HeaderValue::from_str(&format!(
+            "attachment; filename=\"webfilter-backup-{}.json\"",
+            chrono::Utc::now().format("%Y%m%d-%H%M%S")
+        ))
+        .unwrap(),
     );
     r
 }
@@ -391,7 +409,9 @@ pub async fn restore(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, bo
         #[serde(default)]
         policies: Vec<Value>,
     }
-    let Ok(doc) = serde_json::from_slice::<Doc>(&body) else { return json_error(StatusCode::BAD_REQUEST, "invalid backup document") };
+    let Ok(doc) = serde_json::from_slice::<Doc>(&body) else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid backup document");
+    };
     let mut policies = vec![];
     for p in doc.policies {
         match serde_json::from_value::<Policy>(p) {

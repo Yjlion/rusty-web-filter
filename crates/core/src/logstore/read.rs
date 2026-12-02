@@ -72,7 +72,8 @@ impl Reader {
         if !self.path.exists() {
             return None;
         }
-        let c = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
+        let c =
+            Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).ok()?;
         let _ = c.busy_timeout(std::time::Duration::from_secs(5));
         Some(c)
     }
@@ -141,11 +142,16 @@ impl Reader {
         });
         rows(
             "SELECT domain, COUNT(*) c FROM blocks WHERE ts >= ? AND domain <> '' AND domain IS NOT NULL GROUP BY domain ORDER BY c DESC LIMIT 15",
-            &mut |r| a.top_blocked_domains.push(DomainCount { domain: r.get(0).unwrap_or_default(), count: r.get(1).unwrap_or(0) }),
+            &mut |r| {
+                a.top_blocked_domains.push(DomainCount { domain: r.get(0).unwrap_or_default(), count: r.get(1).unwrap_or(0) })
+            },
         );
         rows(
             "SELECT COALESCE(component, 'unknown'), COUNT(*) c FROM blocks WHERE ts >= ? GROUP BY component ORDER BY c DESC",
-            &mut |r| a.blocks_by_component.push(ComponentCount { component: r.get(0).unwrap_or_default(), count: r.get(1).unwrap_or(0) }),
+            &mut |r| {
+                a.blocks_by_component
+                    .push(ComponentCount { component: r.get(0).unwrap_or_default(), count: r.get(1).unwrap_or(0) })
+            },
         );
         rows(
             "SELECT COALESCE(client_ip, 'unknown'), COUNT(*) total, SUM(CASE WHEN action = 'blocked' THEN 1 ELSE 0 END) blocked, MAX(policy) FROM requests WHERE ts >= ? GROUP BY client_ip ORDER BY total DESC",

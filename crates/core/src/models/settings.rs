@@ -476,11 +476,7 @@ impl GlobalSettings {
 
     /// First plaintext regular (HTTP) port - what a PAC `PROXY` can name.
     pub fn primary_regular_proxy_port(&self) -> u16 {
-        self.listen_specs()
-            .into_iter()
-            .find(|s| !s.tls && s.mode == "regular" && s.port != 0)
-            .map(|s| s.port)
-            .unwrap_or(8080)
+        self.listen_specs().into_iter().find(|s| !s.tls && s.mode == "regular" && s.port != 0).map(|s| s.port).unwrap_or(8080)
     }
 
     pub fn primary_socks5_port(&self) -> u16 {

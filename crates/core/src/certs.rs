@@ -166,11 +166,8 @@ impl Ca {
             bail!("CA certificate expired or not yet valid");
         }
         let pkcs8 = key_pem_to_pkcs8(key_pem)?;
-        let key = KeyPair::from_pkcs8_der_and_sign_algo(
-            &PrivatePkcs8KeyDer::from(pkcs8.clone()),
-            &rcgen::PKCS_ECDSA_P256_SHA256,
-        )
-        .map_err(|e| anyhow!("parse CA key: {e}"))?;
+        let key = KeyPair::from_pkcs8_der_and_sign_algo(&PrivatePkcs8KeyDer::from(pkcs8.clone()), &rcgen::PKCS_ECDSA_P256_SHA256)
+            .map_err(|e| anyhow!("parse CA key: {e}"))?;
         if x509.public_key().subject_public_key.data.as_ref() != key.public_key_raw() {
             bail!("CA key does not match CA certificate");
         }

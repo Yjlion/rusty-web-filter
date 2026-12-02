@@ -17,7 +17,8 @@ use crate::proxy::matching::in_url_scope;
 use crate::proxy::{Addon, Flow};
 
 const MIN_IMAGE_BYTES: usize = 1024;
-const SCANNABLE: &[&str] = &["text/html", "application/xhtml+xml", "text/css", "text/javascript", "application/javascript", "application/json"];
+const SCANNABLE: &[&str] =
+    &["text/html", "application/xhtml+xml", "text/css", "text/javascript", "application/javascript", "application/json"];
 
 static INLINE_IMAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"data:image\\?/(?:jpe?g|png|gif|webp);base64,(?:[A-Za-z0-9+=]|\\?/|\\x3[dD]|\\u003[dD])+").unwrap()
@@ -179,7 +180,8 @@ mod tests {
         let nude = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/testdata/nude.jpg")).unwrap();
         let scene = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/testdata/scene.jpg")).unwrap();
         let b64 = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b).replace('/', "\\/").replace('=', "\\x3d");
-        let html = format!("<img src=\"data:image\\/jpeg;base64,{}\"><img src=\"data:image/jpeg;base64,{}\">", b64(&nude), b64(&scene));
+        let html =
+            format!("<img src=\"data:image\\/jpeg;base64,{}\"><img src=\"data:image/jpeg;base64,{}\">", b64(&nude), b64(&scene));
         let cfg = ImageClassifierConfig { enabled: true, threshold: 0.05, ..Default::default() };
         let out = String::from_utf8(filter_inline(html.as_bytes(), &cfg).unwrap()).unwrap();
         assert_eq!(out.matches("data:image/jpeg;base64,").count(), 2);

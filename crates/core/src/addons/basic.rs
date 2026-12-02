@@ -83,7 +83,10 @@ impl Addon for MitmControl {
     }
     async fn on_request(&self, f: &mut Flow) {
         let Some(p) = f.policy.clone() else { return };
-        if p.mitm.mode == crate::models::MitmMode::Include && !p.mitm.sites.is_empty() && !domain_in_list(&f.host(), &p.mitm.sites) {
+        if p.mitm.mode == crate::models::MitmMode::Include
+            && !p.mitm.sites.is_empty()
+            && !domain_in_list(&f.host(), &p.mitm.sites)
+        {
             f.mitm_passthrough = true;
         }
         if ua_passthrough(&p, f.user_agent()) {

@@ -153,7 +153,8 @@ pub fn analyze_skin(img: &RgbaImage) -> SkinAnalysis {
     let (w, h) = img.dimensions();
     let scale = (192.0 / w.max(h) as f64).min(1.0);
     let (dw, dh) = (((w as f64 * scale) as u32).max(1), ((h as f64 * scale) as u32).max(1));
-    let small = if scale < 1.0 { image::imageops::resize(img, dw, dh, image::imageops::FilterType::Triangle) } else { img.clone() };
+    let small =
+        if scale < 1.0 { image::imageops::resize(img, dw, dh, image::imageops::FilterType::Triangle) } else { img.clone() };
     let (w, h) = (small.width() as usize, small.height() as usize);
     let total = w * h;
     let mut an = SkinAnalysis::default();
@@ -272,9 +273,10 @@ mod tests {
 
     #[test]
     fn matches_reference_fixtures() {
-        let fx: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/testdata/model_fixtures.json")).unwrap())
-                .unwrap();
+        let fx: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/testdata/model_fixtures.json")).unwrap(),
+        )
+        .unwrap();
         for case in fx["cases"].as_array().unwrap() {
             let seed = case["seed"].as_i64().unwrap();
             let x = if seed >= 0 { lcg(seed as u32, 3 * DIM * DIM) } else { vec![0.5; 3 * DIM * DIM] };

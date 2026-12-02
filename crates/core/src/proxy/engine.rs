@@ -134,11 +134,7 @@ fn is_websocket_upgrade(h: &HeaderMap) -> bool {
 /// Split a CONNECT/SOCKS authority into host and port.
 pub fn split_authority(auth: &str, default_port: u16) -> (String, u16) {
     let (h, p) = crate::models::split_host_port(auth);
-    if p == 0 {
-        (auth.trim_start_matches('[').trim_end_matches(']').to_string(), default_port)
-    } else {
-        (h, p)
-    }
+    if p == 0 { (auth.trim_start_matches('[').trim_end_matches(']').to_string(), default_port) } else { (h, p) }
 }
 
 impl Engine {
@@ -267,7 +263,12 @@ impl Engine {
         Box::pin(self.handle_inner(conn, tunnel, req))
     }
 
-    async fn handle_inner(self: Arc<Self>, conn: ConnInfo, tunnel: Option<TunnelTarget>, mut req: Request<Incoming>) -> Response<HttpBody> {
+    async fn handle_inner(
+        self: Arc<Self>,
+        conn: ConnInfo,
+        tunnel: Option<TunnelTarget>,
+        mut req: Request<Incoming>,
+    ) -> Response<HttpBody> {
         if req.method() == Method::CONNECT {
             if tunnel.is_some() {
                 return text_response(StatusCode::METHOD_NOT_ALLOWED, "proxy: nested CONNECT is not supported");
@@ -356,7 +357,12 @@ impl Engine {
                 msg
             })?;
         let (parts, body) = resp.into_parts();
-        flow.response = Some(FlowResponse { status: parts.status, headers: parts.headers, body: Body::Stream(box_incoming(body)), synthetic: false });
+        flow.response = Some(FlowResponse {
+            status: parts.status,
+            headers: parts.headers,
+            body: Body::Stream(box_incoming(body)),
+            synthetic: false,
+        });
         let bodyless = flow.method == Method::HEAD
             || parts.status.is_informational()
             || parts.status == StatusCode::NO_CONTENT
@@ -675,4 +681,3 @@ pub async fn read_body(b: HttpBody, limit: usize) -> Result<Bytes, String> {
         Collected::TooLarge(_) => Err("body too large".into()),
     }
 }
-

@@ -1,9 +1,8 @@
 //! `proxy_listen` entry parsing: `host:port`, `mode@host:port`, TLS tokens.
 
 /// Base protocol modes recognised in `proxy_listen`.
-pub const KNOWN_PROXY_MODES: &[&str] = &[
-    "regular", "transparent", "socks4", "socks5", "icap", "upstream", "reverse", "dns", "tun", "local",
-];
+pub const KNOWN_PROXY_MODES: &[&str] =
+    &["regular", "transparent", "socks4", "socks5", "icap", "upstream", "reverse", "dns", "tun", "local"];
 
 fn is_known_mode(m: &str) -> bool {
     KNOWN_PROXY_MODES.contains(&m) || m == "wireguard"

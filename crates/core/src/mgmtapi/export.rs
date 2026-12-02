@@ -46,9 +46,15 @@ fn col_letters(mut col: usize) -> String {
 }
 
 pub fn build_xlsx(sheet: &str, columns: &[&str], rows: &[Map<String, Value>]) -> std::io::Result<Vec<u8>> {
-    let mut x = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">"#);
+    let mut x = String::from(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1">"#,
+    );
     for (i, c) in columns.iter().enumerate() {
-        x.push_str(&format!(r#"<c r="{}1" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#, col_letters(i), xml_escape(c)));
+        x.push_str(&format!(
+            r#"<c r="{}1" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
+            col_letters(i),
+            xml_escape(c)
+        ));
     }
     x.push_str("</row>");
     for (ri, row) in rows.iter().enumerate() {
@@ -58,7 +64,10 @@ pub fn build_xlsx(sheet: &str, columns: &[&str], rows: &[Map<String, Value>]) ->
             let r = format!("{}{rn}", col_letters(ci));
             match row.get(*c) {
                 Some(Value::Number(n)) => x.push_str(&format!(r#"<c r="{r}"><v>{n}</v></c>"#)),
-                v => x.push_str(&format!(r#"<c r="{r}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#, xml_escape(&cell(v)))),
+                v => x.push_str(&format!(
+                    r#"<c r="{r}" t="inlineStr"><is><t xml:space="preserve">{}</t></is></c>"#,
+                    xml_escape(&cell(v))
+                )),
             }
         }
         x.push_str("</row>");
@@ -100,7 +109,10 @@ pub async fn export_logs(State(s): State<Arc<MgmtServer>>, Query(q): Query<Expor
     if rows.len() > MAX_EXPORT_ROWS {
         return json_error(
             StatusCode::BAD_REQUEST,
-            format!("Export would return {} rows which exceeds the {MAX_EXPORT_ROWS}-row limit. Narrow the date range.", rows.len()),
+            format!(
+                "Export would return {} rows which exceeds the {MAX_EXPORT_ROWS}-row limit. Narrow the date range.",
+                rows.len()
+            ),
         );
     }
     let base = format!("{kind}-{}", chrono::Utc::now().format("%Y%m%d-%H%M%S"));
@@ -119,6 +131,7 @@ pub async fn export_logs(State(s): State<Arc<MgmtServer>>, Query(q): Query<Expor
     };
     let mut r = body.into_response();
     r.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(ctype));
-    r.headers_mut().insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{base}.{ext}\"")).unwrap());
+    r.headers_mut()
+        .insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{base}.{ext}\"")).unwrap());
     r
 }

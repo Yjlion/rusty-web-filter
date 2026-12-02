@@ -77,14 +77,22 @@ async fn auth_static_pac_metrics() {
     let r = c.get(format!("{base}/")).send().await.unwrap();
     assert_eq!(r.status(), 200);
     assert!(r.text().await.unwrap().contains("<html"));
-    assert_eq!(c.get(format!("{base}/alpine.min.js")).send().await.unwrap().headers()["content-type"], "text/javascript; charset=utf-8");
+    assert_eq!(
+        c.get(format!("{base}/alpine.min.js")).send().await.unwrap().headers()["content-type"],
+        "text/javascript; charset=utf-8"
+    );
     let pac = c.get(format!("{base}/proxy.pac")).send().await.unwrap().text().await.unwrap();
     assert!(pac.contains("FindProxyForURL") && pac.contains(":8080"), "{pac}");
     assert!(c.get(format!("{base}/metrics")).send().await.unwrap().text().await.unwrap().contains("webfilter_build_info"));
     assert_eq!(c.get(format!("{base}/api/wireguard")).send().await.unwrap().status(), 501);
 
     // Turn auth on.
-    let r = c.put(format!("{base}/api/settings")).json(&json!({"new_password": "pw", "auth_enabled": true, "metrics_token": "tok"})).send().await.unwrap();
+    let r = c
+        .put(format!("{base}/api/settings"))
+        .json(&json!({"new_password": "pw", "auth_enabled": true, "metrics_token": "tok"}))
+        .send()
+        .await
+        .unwrap();
     assert_eq!(r.status(), 200);
     assert_eq!(c.get(format!("{base}/api/policies")).send().await.unwrap().status(), 401);
     let r = c.get(format!("{base}/logs.html")).send().await.unwrap();

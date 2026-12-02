@@ -35,8 +35,18 @@ pub fn presets() -> Vec<ListSource> {
     [
         ("easylist", "EasyList (ads)", "https://easylist.to/easylist/easylist.txt", "GPLv3 / CC-BY-SA 3.0"),
         ("easyprivacy", "EasyPrivacy (trackers)", "https://easylist.to/easylist/easyprivacy.txt", "GPLv3 / CC-BY-SA 3.0"),
-        ("fanboy-annoyance", "Fanboy's Annoyance (cookie banners, pop-ups)", "https://secure.fanboy.co.nz/fanboy-annoyance.txt", "GPLv3 / CC-BY-SA 3.0"),
-        ("peter-lowe", "Peter Lowe's ad and tracking server list", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext", "custom, free for non-commercial use"),
+        (
+            "fanboy-annoyance",
+            "Fanboy's Annoyance (cookie banners, pop-ups)",
+            "https://secure.fanboy.co.nz/fanboy-annoyance.txt",
+            "GPLv3 / CC-BY-SA 3.0",
+        ),
+        (
+            "peter-lowe",
+            "Peter Lowe's ad and tracking server list",
+            "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext",
+            "custom, free for non-commercial use",
+        ),
         ("adguard-base", "AdGuard Base", "https://filters.adtidy.org/extension/ublock/filters/2.txt", "GPLv3"),
         ("ublock-filters", "uBlock Origin filters", "https://ublockorigin.github.io/uAssets/filters/filters.txt", "GPLv3"),
         ("ublock-privacy", "uBlock Origin privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt", "GPLv3"),
@@ -116,15 +126,12 @@ impl CompiledEngine {
     }
 
     pub fn check(&self, url: &str, source_url: &str, typ: &str, method: &str) -> Verdict {
-        let Ok(req) = adblock::request::Request::new(url, if source_url.is_empty() { url } else { source_url }, typ, method) else {
+        let Ok(req) = adblock::request::Request::new(url, if source_url.is_empty() { url } else { source_url }, typ, method)
+        else {
             return Verdict::default();
         };
         let r = self.engine.check_network_request(&req);
-        Verdict {
-            blocked: r.should_block(),
-            rule: r.filter.and_then(|f| f.raw_line).unwrap_or_default(),
-            redirect: r.redirect,
-        }
+        Verdict { blocked: r.should_block(), rule: r.filter.and_then(|f| f.raw_line).unwrap_or_default(), redirect: r.redirect }
     }
 
     /// Element-hiding selectors for a page: site-specific ones plus generic
@@ -237,7 +244,13 @@ impl AdblockStore {
         let preset_names: Vec<String> = out.iter().map(|p| p.name.clone()).collect();
         for c in &self.cfg.read().custom {
             if valid_name(&c.name) && !preset_names.contains(&c.name) {
-                out.push(ListSource { name: c.name.clone(), title: c.name.clone(), url: c.url.clone(), license: String::new(), builtin: false });
+                out.push(ListSource {
+                    name: c.name.clone(),
+                    title: c.name.clone(),
+                    url: c.url.clone(),
+                    license: String::new(),
+                    builtin: false,
+                });
             }
         }
         out
@@ -276,7 +289,13 @@ impl AdblockStore {
             .into_iter()
             .map(|src| {
                 let e = idx.lists.get(&src.name).cloned().unwrap_or_default();
-                ListMeta { installed: self.list_path(&src.name).exists(), rules: e.rules, updated: e.updated, error: e.error, source: src }
+                ListMeta {
+                    installed: self.list_path(&src.name).exists(),
+                    rules: e.rules,
+                    updated: e.updated,
+                    error: e.error,
+                    source: src,
+                }
             })
             .collect()
     }
@@ -402,7 +421,8 @@ impl AdblockStore {
         }
         let (eng, stale) = {
             let mut e = self.engines.lock();
-            let c = e.entry(key.clone()).or_insert(Cached { engine: None, mtimes: HashMap::new(), checked: None, building: false });
+            let c =
+                e.entry(key.clone()).or_insert(Cached { engine: None, mtimes: HashMap::new(), checked: None, building: false });
             let stale = c.checked.is_none_or(|t| t.elapsed() > CHECK_INTERVAL);
             if stale {
                 c.checked = Some(Instant::now());
@@ -456,7 +476,9 @@ impl AdblockStore {
         }
         let (mtimes, _) = self.stat(&names);
         let eng = Arc::new(CompiledEngine::compile(&self.read_lists(&names)));
-        self.engines.lock().insert(key, Cached { engine: Some(eng.clone()), mtimes, checked: Some(Instant::now()), building: false });
+        self.engines
+            .lock()
+            .insert(key, Cached { engine: Some(eng.clone()), mtimes, checked: Some(Instant::now()), building: false });
         Some(eng)
     }
 
@@ -478,7 +500,9 @@ impl AdblockStore {
                         .get(&n)
                         .filter(|_| self.list_path(&n).exists())
                         .and_then(|e| chrono::DateTime::parse_from_rfc3339(&e.updated).ok())
-                        .is_some_and(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).to_std().unwrap_or_default() < max_age);
+                        .is_some_and(|t| {
+                            (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).to_std().unwrap_or_default() < max_age
+                        });
                     if fresh {
                         continue;
                     }
@@ -508,7 +532,8 @@ mod tests {
 
     #[test]
     fn engine_and_cosmetics() {
-        let list = "||ads.example^\n@@||ads.example/allowed.js\nexample.com##.sponsor\n##.ad-banner\n##div[onclick<x]\n".to_string();
+        let list =
+            "||ads.example^\n@@||ads.example/allowed.js\nexample.com##.sponsor\n##.ad-banner\n##div[onclick<x]\n".to_string();
         let e = CompiledEngine::compile(&[list]);
         let v = e.check("https://ads.example/x.js", "https://example.com/", "script", "GET");
         assert!(v.blocked && v.rule.contains("ads.example"), "{v:?}");

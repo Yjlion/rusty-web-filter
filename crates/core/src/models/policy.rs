@@ -36,12 +36,7 @@ fn de_trimmed<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 
 impl Default for DohConfig {
     fn default() -> Self {
-        DohConfig {
-            enabled: false,
-            server: "https://1.1.1.3/dns-query".into(),
-            exclude: vec![],
-            include_only: vec![],
-        }
+        DohConfig { enabled: false, server: "https://1.1.1.3/dns-query".into(), exclude: vec![], include_only: vec![] }
     }
 }
 
@@ -62,12 +57,7 @@ pub struct AdblockConfig {
 
 impl Default for AdblockConfig {
     fn default() -> Self {
-        AdblockConfig {
-            enabled: false,
-            lists: vec!["easylist".into(), "easyprivacy".into()],
-            cosmetic: true,
-            allow: vec![],
-        }
+        AdblockConfig { enabled: false, lists: vec!["easylist".into(), "easyprivacy".into()], cosmetic: true, allow: vec![] }
     }
 }
 
