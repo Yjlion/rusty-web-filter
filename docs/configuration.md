@@ -112,7 +112,7 @@ See [TUN capture and gateway mode](capture.html).
 | Key | |
 |---|---|
 | `oui_path` | Override the embedded MAC-vendor table |
-| `disable_tray` | Windows: no tray icon for an interactive `run` |
+| `disable_tray` | Accepted for compatibility and ignored: `run` never shows a tray, use `webfilter tray` |
 
 ## Managed (MDM) lock
 

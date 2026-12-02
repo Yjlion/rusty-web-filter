@@ -1,0 +1,50 @@
+name: Build target
+
+# Reusable: builds and packages one release archive, uploaded as an artifact.
+on:
+  workflow_call:
+    inputs:
+      os: { type: string, required: true }
+      target: { type: string, required: true }
+      exe: { type: string, required: true }
+      version: { type: string, required: true }
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    env:
+      NAME: webfilter-${{ inputs.version }}-${{ inputs.target }}
+      TARGET: ${{ inputs.target }}
+      EXE: ${{ inputs.exe }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ inputs.target }}
+      - if: contains(inputs.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked -p webfilter --target ${{ inputs.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p "dist/$NAME/config" "dist/$NAME/policies"
+          cp "target/$TARGET/release/$EXE" "dist/$NAME/"
+          cp README.md LICENSE "dist/$NAME/"
+          cp config/settings.example.json "dist/$NAME/config/"
+          cp policies/default.json.example "dist/$NAME/policies/"
+          if [[ "$TARGET" == *linux* ]]; then cp -r packaging "dist/$NAME/"; fi
+          cd dist
+          if [[ "$TARGET" == *windows* ]]; then
+            7z a -tzip "$NAME.zip" "$NAME" >/dev/null
+          else
+            tar czf "$NAME.tar.gz" "$NAME"
+          fi
+          rm -rf "$NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/*
+          if-no-files-found: error

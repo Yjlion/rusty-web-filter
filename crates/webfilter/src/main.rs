@@ -170,9 +170,6 @@ fn main() -> Result<()> {
             if let Some(r) = winsvc::run_if_service(&c.settings) {
                 return r;
             }
-            if tray::should_auto_start(&c.settings) {
-                return tray::run(&c.settings);
-            }
             runtime().block_on(serve(&c.settings, Roles { proxy: true, mgmt: true }, std::future::pending()))
         }
         Cmd::Proxy(c) => runtime().block_on(serve(&c.settings, Roles { proxy: true, mgmt: false }, std::future::pending())),
