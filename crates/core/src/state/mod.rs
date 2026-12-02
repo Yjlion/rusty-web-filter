@@ -1,0 +1,262 @@
+//! The engine's shared, hot-reloaded runtime state.
+
+mod policy_match;
+
+pub use policy_match::*;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use anyhow::Result;
+use arc_swap::ArcSwap;
+use tokio::sync::watch;
+
+use crate::categories::CategoryStore;
+use crate::certs::{Ca, LeafIssuer};
+use crate::config::{PolicyStore, load_settings};
+use crate::logstore::LogStore;
+use crate::models::{GlobalSettings, MitmMode, Policy};
+use crate::settingsvc;
+
+pub type MacLookup = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// Shared state every front-end and addon reads.
+pub struct Runtime {
+    pub settings_path: PathBuf,
+    settings: ArcSwap<GlobalSettings>,
+    settings_tx: watch::Sender<Arc<GlobalSettings>>,
+    policies: ArcSwap<Vec<Arc<Policy>>>,
+    generation: AtomicU64,
+    policy_store: PolicyStore,
+    pub leaf_issuer: Arc<LeafIssuer>,
+    pub logs: LogStore,
+    pub categories: CategoryStore,
+    pub adblock: Arc<crate::adblock::AdblockStore>,
+    mac_lookup: parking_lot::RwLock<MacLookup>,
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime").field("settings_path", &self.settings_path).finish()
+    }
+}
+
+impl Runtime {
+    /// Load settings once and wire up the CA, log store, category store and
+    /// the initial policy set.
+    pub fn new(settings_path: impl AsRef<Path>) -> Result<Arc<Runtime>> {
+        let settings_path = settings_path.as_ref().to_path_buf();
+        let s = load_settings(&settings_path)?;
+        Self::with_settings(settings_path, s)
+    }
+
+    /// Build a runtime from explicit settings (tests, embedders).
+    pub fn with_settings(settings_path: PathBuf, s: GlobalSettings) -> Result<Arc<Runtime>> {
+        let ca = Arc::new(Ca::load_or_create(&s.cert_dir)?);
+        let leaf_issuer = Arc::new(LeafIssuer::new(ca)?);
+        let logs = LogStore::open(s.db_path(), s.log_retention_days, s.log_requests, s.log_blocks)?;
+        crate::neighbors::configure_oui(&s.oui_path);
+        let s = Arc::new(s);
+        let (settings_tx, _) = watch::channel(s.clone());
+        let rt = Arc::new(Runtime {
+            settings_path,
+            categories: CategoryStore::new(&s.categories_dir),
+            adblock: Arc::new(crate::adblock::AdblockStore::new(&s.adblock)),
+            policy_store: PolicyStore::new(&s.policies_dir),
+            settings: ArcSwap::new(s),
+            settings_tx,
+            policies: ArcSwap::new(Arc::new(vec![])),
+            generation: AtomicU64::new(0),
+            leaf_issuer,
+            logs,
+            mac_lookup: parking_lot::RwLock::new(Arc::new(crate::neighbors::lookup)),
+        });
+        rt.reload_policies();
+        Ok(rt)
+    }
+
+    /// The live settings snapshot (immutable; swapped wholesale on reload).
+    pub fn settings(&self) -> Arc<GlobalSettings> {
+        self.settings.load_full()
+    }
+
+    /// Subscribe to applied settings changes.
+    pub fn subscribe_settings(&self) -> watch::Receiver<Arc<GlobalSettings>> {
+        self.settings_tx.subscribe()
+    }
+
+    pub fn policy_store(&self) -> &PolicyStore {
+        &self.policy_store
+    }
+
+    /// Replace the MAC resolver (tests).
+    pub fn set_mac_lookup(&self, f: MacLookup) {
+        *self.mac_lookup.write() = f;
+    }
+
+    /// Apply a new settings document: hot fields take effect, the rest stay
+    /// at their running values. Returns the fields that need a restart.
+    pub fn apply_settings(&self, next: GlobalSettings) -> Vec<String> {
+        let live = self.settings();
+        let pending = settingsvc::restart_required(&live, &next);
+        let merged = settingsvc::merge_hot(&live, &next);
+        if merged == *live {
+            return pending;
+        }
+        self.categories.configure(&merged.categories_dir);
+        self.adblock.apply(&merged.adblock);
+        self.logs.configure(merged.log_retention_days, merged.log_requests, merged.log_blocks);
+        crate::neighbors::configure_oui(&merged.oui_path);
+        let merged = Arc::new(merged);
+        self.settings.store(merged.clone());
+        self.settings_tx.send_replace(merged);
+        pending
+    }
+
+    /// Re-read settings.json from disk and apply it.
+    pub fn reload_settings(&self) {
+        match load_settings(&self.settings_path) {
+            Ok(next) => {
+                let pending = self.apply_settings(next);
+                if pending.is_empty() {
+                    tracing::info!("settings: reloaded");
+                } else {
+                    tracing::info!("settings: reloaded; restart required for: {}", pending.join(","));
+                }
+            }
+            Err(e) => tracing::warn!("settings: reload failed, keeping current settings: {e:#}"),
+        }
+    }
+
+    /// Re-read every policies/*.json file.
+    pub fn reload_policies(&self) {
+        match self.policy_store.list() {
+            Ok(list) => {
+                tracing::info!("policies: loaded {} from {}", list.len(), self.policy_store.dir.display());
+                self.policies.store(Arc::new(list.into_iter().map(Arc::new).collect()));
+                self.generation.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(e) => tracing::warn!("policies: reload failed: {e:#}"),
+        }
+    }
+
+    /// Bumped on every policy reload (the ICAP ISTag).
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub fn policies(&self) -> Arc<Vec<Arc<Policy>>> {
+        self.policies.load_full()
+    }
+
+    /// The policy that applies to `client_ip` right now.
+    pub fn get_policy(&self, client_ip: &str) -> Option<Arc<Policy>> {
+        self.match_policy_at(client_ip, chrono::Local::now().naive_local()).1
+    }
+
+    pub fn match_policy_at(&self, client_ip: &str, now: chrono::NaiveDateTime) -> (PolicyMatch, Option<Arc<Policy>>) {
+        let policies = self.policies();
+        let lookup = self.mac_lookup.read().clone();
+        let m = match_policy(&policies, client_ip, now, Some(&*lookup));
+        let p = m.index().map(|i| policies[i].clone());
+        (m, p)
+    }
+
+    /// Adblock list names referenced by active, adblock-enabled policies.
+    pub fn adblock_lists_in_use(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for p in self.policies().iter() {
+            if p.inactive || !p.adblock.enabled {
+                continue;
+            }
+            let lists = if p.adblock.lists.is_empty() {
+                crate::adblock::DEFAULT_LISTS.iter().map(|s| s.to_string()).collect()
+            } else {
+                p.adblock.lists.clone()
+            };
+            for l in lists {
+                if !out.contains(&l) {
+                    out.push(l);
+                }
+            }
+        }
+        out
+    }
+
+    /// Start the policy/settings directory watchers and background refreshers.
+    pub fn start(self: &Arc<Self>) {
+        let rt = self.clone();
+        spawn_dir_watch(self.policy_store.dir.clone(), move || rt.reload_policies());
+        if let Some(dir) = self.settings_path.parent() {
+            let rt = self.clone();
+            // Watch the directory: atomic rename replaces the file's inode.
+            spawn_dir_watch(if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir.to_path_buf() }, move || {
+                rt.reload_settings()
+            });
+        }
+        let rt = self.clone();
+        self.adblock.clone().spawn_refresher(move || rt.adblock_lists_in_use());
+    }
+}
+
+/// Whether `host` falls under a policy's MITM exclusions (decided per
+/// client, unlike the Go original's process-wide union of every policy).
+pub fn should_splice(policy: Option<&Policy>, host: &str, user_agent: Option<&str>) -> bool {
+    let Some(p) = policy else { return false };
+    let host = host.to_ascii_lowercase();
+    let in_list = |sites: &[String]| {
+        sites.iter().any(|s| {
+            let d = s.trim().trim_start_matches("*.").to_ascii_lowercase();
+            !d.is_empty() && (host == d || host.ends_with(&format!(".{d}")))
+        })
+    };
+    match p.mitm.mode {
+        MitmMode::Exclude => {
+            if in_list(&p.mitm.sites) {
+                return true;
+            }
+        }
+        MitmMode::Include => {
+            if !p.mitm.sites.is_empty() && !in_list(&p.mitm.sites) {
+                return true;
+            }
+        }
+    }
+    if let Some(ua) = user_agent
+        && crate::proxy::ua_passthrough(p, ua)
+    {
+        return true;
+    }
+    false
+}
+
+fn spawn_dir_watch(dir: PathBuf, on_change: impl Fn() + Send + 'static) {
+    use notify::{RecursiveMode, Watcher};
+    let _ = std::fs::create_dir_all(&dir);
+    std::thread::Builder::new()
+        .name("watch".into())
+        .spawn(move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut w = match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
+                if let Ok(ev) = ev
+                    && !ev.kind.is_access()
+                {
+                    let _ = tx.send(());
+                }
+            }) {
+                Ok(w) => w,
+                Err(e) => return tracing::warn!("watch {}: {e}", dir.display()),
+            };
+            if let Err(e) = w.watch(&dir, RecursiveMode::NonRecursive) {
+                return tracing::warn!("watch {}: {e}", dir.display());
+            }
+            // Debounce bursts (temp file + rename) into one reload.
+            while rx.recv().is_ok() {
+                while rx.recv_timeout(Duration::from_millis(300)).is_ok() {}
+                on_change();
+            }
+        })
+        .ok();
+}

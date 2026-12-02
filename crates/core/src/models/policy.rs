@@ -554,3 +554,9 @@ impl Policy {
         serde_json::to_string_pretty(self).expect("policy serializes")
     }
 }
+
+impl AsRef<Policy> for Policy {
+    fn as_ref(&self) -> &Policy {
+        self
+    }
+}

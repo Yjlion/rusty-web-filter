@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="{{.Lang}}" dir="{{.Dir}}">
+<html lang="{{lang}}" dir="{{dir}}">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{{.Labels.Title}}</title>
+  <title>{{title}}</title>
   <style>
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
     body {
@@ -63,17 +63,15 @@
           d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/>
       </svg>
     </div>
-    <h1>{{.Labels.Title}}</h1>
-    <div class="domain">{{.Domain}}</div>
+    <h1>{{title}}</h1>
+    <div class="domain">{{domain}}</div>
     <div class="reason">
-      <strong>{{.Labels.Reason}}</strong> {{.Reason}}<br/>
-      <strong>{{.Labels.Filter}}</strong> {{.Component}}
+      <strong>{{label_reason}}</strong> {{reason}}<br/>
+      <strong>{{label_filter}}</strong> {{component}}
     </div>
-    {{if .CustomMessage}}
-    <p class="message">{{.CustomMessage}}</p>
-    {{end}}
+    {{message_block}}
     <div class="meta">
-      {{.Labels.Policy}} <strong>{{.PolicyName}}</strong>
+      {{label_policy}} <strong>{{policy}}</strong>
     </div>
   </div>
 </body>
