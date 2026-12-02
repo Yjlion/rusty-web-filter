@@ -9,6 +9,7 @@ pub mod app;
 pub mod capture;
 pub mod categories;
 pub mod certs;
+pub mod classify;
 pub mod config;
 pub mod dns;
 pub mod logstore;

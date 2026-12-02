@@ -18,6 +18,7 @@ pub fn build_pipeline(rt: &Arc<Runtime>) -> Pipeline {
         Arc::new(DohFilter),
         Arc::new(SafeSearch),
         Arc::new(YouTubeFilter),
+        Arc::new(TextClassifier),
         Arc::new(RequestLogger),
     ];
     Pipeline::new(addons)
