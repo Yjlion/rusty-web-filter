@@ -1,0 +1,110 @@
+name: Release
+
+# Push a tag like v0.2.0 to build and publish a release. Running it by hand
+# builds the archives as workflow artifacts without publishing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        name: Resolve version (tag must match Cargo.toml)
+        shell: bash
+        run: |
+          cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [[ "$tag_version" != "$cargo_version" && "${tag_version%%-*}" != "$cargo_version" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo_version"
+              exit 1
+            fi
+            echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=v$cargo_version-dev" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+
+  build:
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl, exe: webfilter }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl, exe: webfilter }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, exe: webfilter.exe }
+          - { os: macos-latest, target: aarch64-apple-darwin, exe: webfilter }
+          - { os: macos-latest, target: x86_64-apple-darwin, exe: webfilter }
+    runs-on: ${{ matrix.os }}
+    env:
+      NAME: webfilter-${{ needs.check.outputs.version }}-${{ matrix.target }}
+      TARGET: ${{ matrix.target }}
+      EXE: ${{ matrix.exe }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - if: contains(matrix.target, 'musl')
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --locked -p webfilter --target ${{ matrix.target }}
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p "dist/$NAME/config" "dist/$NAME/policies"
+          cp "target/$TARGET/release/$EXE" "dist/$NAME/"
+          cp README.md LICENSE "dist/$NAME/"
+          cp config/settings.example.json "dist/$NAME/config/"
+          cp policies/default.json.example "dist/$NAME/policies/"
+          if [[ "$TARGET" == *linux* ]]; then cp -r packaging "dist/$NAME/"; fi
+          cd dist
+          if [[ "$TARGET" == *windows* ]]; then
+            7z a -tzip "$NAME.zip" "$NAME" >/dev/null
+          else
+            tar czf "$NAME.tar.gz" "$NAME"
+          fi
+          rm -rf "$NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    needs: [check, build]
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        run: cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

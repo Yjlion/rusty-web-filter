@@ -5,6 +5,11 @@ Rust. It is a rewrite of [gowebfilter](https://github.com/Yjlion/gowebfilter)
 and a drop-in replacement for it: the same `config/settings.json`, the same
 `policies/*.json`, the same REST API and the same browser management UI.
 
+**[Documentation](https://yjlion.github.io/rusty-web-filter/)** ·
+**[Download](https://github.com/Yjlion/rusty-web-filter/releases/latest)**
+
+![Management UI dashboard](screenshots/dashboard.png)
+
 - TLS-intercepting proxy (HTTP/1.1 **and HTTP/2**, both towards the browser
   and towards origin servers), with per-client policies matched by MAC, IP,
   CIDR or catch-all, and time schedules.
@@ -51,6 +56,10 @@ Not ported: the Android app (the engine is a library crate, `webfilter-core`,
 so a binding can be added later).
 
 ## Quick start
+
+Download the archive for your platform from
+[Releases](https://github.com/Yjlion/rusty-web-filter/releases/latest)
+(Linux x86_64/arm64, Windows x64, macOS arm64/x64), or build it:
 
 ```bash
 cargo build --release -p webfilter
@@ -129,7 +138,11 @@ cargo clippy --workspace --all-targets
 Release builds: `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`
 give fully static binaries; Windows release builds should use the MSVC
 target, which embeds `wintun.dll` (GNU builds need `wintun.dll` beside the
-exe). `.github/workflows/ci.yml` builds all of them.
+exe). `.github/workflows/ci.yml` builds all of them; pushing a `v*` tag runs
+`.github/workflows/release.yml`, which publishes archives and `SHA256SUMS`
+as a GitHub Release (see [docs/building.md](docs/building.md)).
+
+Screenshots in `screenshots/` are produced by `scripts/screenshots.cjs`.
 
 The image model (`assets/nsfw224.onnx`) was rebuilt from gowebfilter's
 `model.bin` with `tools/modelbin_to_onnx.py`, which also checks it against
