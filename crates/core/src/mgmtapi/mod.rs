@@ -108,6 +108,7 @@ impl MgmtServer {
             .route("/api/status", get(routes::status))
             .route("/api/tun2socks/status", get(routes::tun_status))
             .route("/api/gateway/status", get(routes::gateway_status))
+            .route("/api/tun2socks/download", locked(post(routes::tun_download)))
             .route("/api/policies", get(routes::list_policies).merge(locked(post(routes::create_policy))))
             .route(
                 "/api/policies/{name}",

@@ -113,6 +113,11 @@ pub async fn gateway_status(State(s): S) -> Response {
     json_response(StatusCode::OK, gateway_status_value(&s))
 }
 
+/// TUN capture is built in: there is nothing to download any more.
+pub async fn tun_download() -> Response {
+    json_response(StatusCode::OK, json!({"status": "ok", "binary": {"path": "built-in", "version": VERSION, "source": "built-in"}}))
+}
+
 fn client_ip(addr: &SocketAddr) -> String {
     addr.ip().to_string()
 }
