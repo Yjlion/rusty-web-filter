@@ -188,7 +188,7 @@
               <tbody>
                 <template x-for="(d, i) in data.per_device" :key="i">
                   <tr class="border-b border-gray-50">
-                    <td class="px-6 py-2 font-mono text-xs text-gray-800" x-text="d.ip"></td>
+                    <td class="px-6 py-2 font-mono text-xs text-gray-800" x-text="d.client_ip"></td>
                     <td class="px-6 py-2 text-gray-600 text-xs" x-text="d.policy || '—'"></td>
                     <td class="px-6 py-2 text-gray-700 font-medium" x-text="d.total"></td>
                     <td class="px-6 py-2">
