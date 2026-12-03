@@ -15,12 +15,76 @@ use tokio::sync::watch;
 
 use crate::categories::CategoryStore;
 use crate::certs::{Ca, LeafIssuer};
-use crate::config::{PolicyStore, load_settings};
+use crate::config::{PolicyLoadError, PolicyStore, load_settings};
 use crate::logstore::LogStore;
 use crate::models::{GlobalSettings, MitmMode, Policy};
 use crate::settingsvc;
 
+/// Adblock lists that active, adblock-enabled policies use (the defaults
+/// when a policy names none), in first-use order.
+pub fn adblock_lists_referenced<P: AsRef<Policy>>(policies: &[P]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for p in policies.iter().map(AsRef::as_ref).filter(|p| !p.inactive && p.adblock.enabled) {
+        let lists = if p.adblock.lists.is_empty() {
+            crate::adblock::DEFAULT_LISTS.iter().map(|s| s.to_string()).collect()
+        } else {
+            p.adblock.lists.clone()
+        };
+        for l in lists {
+            if !out.contains(&l) {
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
+/// Categories that active policies allow or block, sorted.
+pub fn categories_referenced<P: AsRef<Policy>>(policies: &[P]) -> Vec<String> {
+    let mut out: Vec<String> = policies
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|p| !p.inactive)
+        .flat_map(|p| p.url_filter.category_actions.keys().cloned())
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 pub type MacLookup = Arc<dyn Fn(&str) -> String + Send + Sync>;
+
+/// Point outbound connections at the configured upstream proxy (a value
+/// the settings validation would reject leaves connections direct).
+fn apply_parent_proxy(s: &GlobalSettings) {
+    match crate::proxy::upstream::parse_parent_proxy(&s.upstream_proxy, &s.upstream_auth) {
+        Ok(p) => crate::proxy::upstream::set_parent_proxy(p),
+        Err(e) => {
+            tracing::warn!("{e}; connecting directly");
+            crate::proxy::upstream::set_parent_proxy(None);
+        }
+    }
+}
+
+/// One enforced policy (see [`Runtime::policy_entries`]).
+#[derive(Debug, Clone)]
+pub struct PolicyEntry {
+    pub file: String,
+    pub policy: Arc<Policy>,
+    /// Set when the file no longer parses and this is its last good version.
+    pub load_error: Option<String>,
+}
+
+impl PolicyEntry {
+    /// The policy as the API serves it, plus `load_error` when broken.
+    pub fn to_json(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(&*self.policy).unwrap_or_default();
+        if let (Some(e), serde_json::Value::Object(m)) = (&self.load_error, &mut v) {
+            m.insert("load_error".into(), serde_json::Value::String(e.clone()));
+        }
+        v
+    }
+}
 
 /// Shared state every front-end and addon reads.
 pub struct Runtime {
@@ -28,6 +92,9 @@ pub struct Runtime {
     settings: ArcSwap<GlobalSettings>,
     settings_tx: watch::Sender<Arc<GlobalSettings>>,
     policies: ArcSwap<Vec<Arc<Policy>>>,
+    /// Source file of each entry in `policies` (same order).
+    policy_files: parking_lot::Mutex<Vec<String>>,
+    policy_errors: parking_lot::RwLock<Vec<PolicyLoadError>>,
     generation: AtomicU64,
     policy_store: PolicyStore,
     pub leaf_issuer: Arc<LeafIssuer>,
@@ -58,6 +125,7 @@ impl Runtime {
         let leaf_issuer = Arc::new(LeafIssuer::new(ca)?);
         let logs = LogStore::open(s.db_path(), s.log_retention_days, s.log_requests, s.log_blocks)?;
         crate::neighbors::configure_oui(&s.oui_path);
+        apply_parent_proxy(&s);
         let s = Arc::new(s);
         let (settings_tx, _) = watch::channel(s.clone());
         let rt = Arc::new(Runtime {
@@ -68,6 +136,8 @@ impl Runtime {
             settings: ArcSwap::new(s),
             settings_tx,
             policies: ArcSwap::new(Arc::new(vec![])),
+            policy_files: parking_lot::Mutex::new(vec![]),
+            policy_errors: parking_lot::RwLock::new(vec![]),
             generation: AtomicU64::new(0),
             leaf_issuer,
             logs,
@@ -107,6 +177,7 @@ impl Runtime {
         }
         self.categories.configure(&merged.categories_dir);
         self.adblock.apply(&merged.adblock);
+        apply_parent_proxy(&merged);
         self.logs.configure(merged.log_retention_days, merged.log_requests, merged.log_blocks);
         crate::neighbors::configure_oui(&merged.oui_path);
         let merged = Arc::new(merged);
@@ -130,16 +201,59 @@ impl Runtime {
         }
     }
 
-    /// Re-read every policies/*.json file.
+    /// Re-read every policies/*.json file. A file that fails to parse keeps
+    /// its last good version (if it had one) instead of disappearing, so a
+    /// half-saved or mistyped edit never switches filtering off.
     pub fn reload_policies(&self) {
-        match self.policy_store.list() {
-            Ok(list) => {
-                tracing::info!("policies: loaded {} from {}", list.len(), self.policy_store.dir.display());
-                self.policies.store(Arc::new(list.into_iter().map(Arc::new).collect()));
-                self.generation.fetch_add(1, Ordering::SeqCst);
+        let (loaded, errors) = match self.policy_store.load_all() {
+            Ok(r) => r,
+            Err(e) => {
+                tracing::warn!("policies: reload failed, keeping current policies: {e:#}");
+                return;
             }
-            Err(e) => tracing::warn!("policies: reload failed: {e:#}"),
+        };
+        let mut files = self.policy_files.lock();
+        let previous: std::collections::HashMap<String, Arc<Policy>> =
+            files.iter().cloned().zip(self.policies().iter().cloned()).collect();
+        let mut entries: Vec<(String, Arc<Policy>)> = loaded.into_iter().map(|l| (l.file, Arc::new(l.policy))).collect();
+        for e in &errors {
+            match previous.get(&e.file) {
+                Some(old) => {
+                    tracing::warn!("policies: {} is invalid, keeping its last good version: {}", e.file, e.error);
+                    entries.push((e.file.clone(), old.clone()));
+                }
+                None => tracing::warn!("policies: {} is invalid and was skipped: {}", e.file, e.error),
+            }
         }
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        tracing::info!("policies: loaded {} from {}", entries.len(), self.policy_store.dir.display());
+        *files = entries.iter().map(|(f, _)| f.clone()).collect();
+        self.policies.store(Arc::new(entries.into_iter().map(|(_, p)| p).collect()));
+        *self.policy_errors.write() = errors;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Policy files that failed to load on the last reload.
+    pub fn policy_errors(&self) -> Vec<PolicyLoadError> {
+        self.policy_errors.read().clone()
+    }
+
+    /// The enforced policy set with each entry's source file and, when that
+    /// file is currently broken, the parse error (the entry is then its last
+    /// good version). Admin views read this, not the disk, so they show what
+    /// is actually applied.
+    pub fn policy_entries(&self) -> Vec<PolicyEntry> {
+        let files = self.policy_files.lock().clone();
+        let policies = self.policies();
+        let errors = self.policy_errors();
+        files
+            .into_iter()
+            .zip(policies.iter().cloned())
+            .map(|(file, policy)| {
+                let load_error = errors.iter().find(|e| e.file == file).map(|e| e.error.clone());
+                PolicyEntry { file, policy, load_error }
+            })
+            .collect()
     }
 
     /// Bumped on every policy reload (the ICAP ISTag).
@@ -159,30 +273,15 @@ impl Runtime {
     pub fn match_policy_at(&self, client_ip: &str, now: chrono::NaiveDateTime) -> (PolicyMatch, Option<Arc<Policy>>) {
         let policies = self.policies();
         let lookup = self.mac_lookup.read().clone();
-        let m = match_policy(&policies, client_ip, now, Some(&*lookup));
+        let default = self.settings().default_policy.clone();
+        let m = match_policy(&policies, client_ip, now, Some(&*lookup), default.as_deref());
         let p = m.index().map(|i| policies[i].clone());
         (m, p)
     }
 
     /// Adblock list names referenced by active, adblock-enabled policies.
     pub fn adblock_lists_in_use(&self) -> Vec<String> {
-        let mut out: Vec<String> = vec![];
-        for p in self.policies().iter() {
-            if p.inactive || !p.adblock.enabled {
-                continue;
-            }
-            let lists = if p.adblock.lists.is_empty() {
-                crate::adblock::DEFAULT_LISTS.iter().map(|s| s.to_string()).collect()
-            } else {
-                p.adblock.lists.clone()
-            };
-            for l in lists {
-                if !out.contains(&l) {
-                    out.push(l);
-                }
-            }
-        }
-        out
+        adblock_lists_referenced(&self.policies())
     }
 
     /// Start the policy/settings directory watchers and background refreshers.

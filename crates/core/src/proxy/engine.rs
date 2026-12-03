@@ -71,6 +71,10 @@ pub struct ConnInfo {
     pub local: Option<SocketAddr>,
     pub conn_id: u64,
     pub mode: &'static str,
+    /// Keeps the connection's proxy-auth grant alive while any clone of this
+    /// ConnInfo exists, including a tunnel task that outlives the HTTP/1
+    /// connection that issued the CONNECT.
+    pub auth_lease: Option<Arc<AuthGuard>>,
 }
 
 impl ConnInfo {
@@ -100,7 +104,6 @@ pub type UpstreamClient = Client<HttpsConnector, HttpBody>;
 pub struct Engine {
     pub rt: Arc<Runtime>,
     pub pipeline: Arc<Pipeline>,
-    client: UpstreamClient,
     conn_ids: AtomicU64,
 }
 
@@ -139,16 +142,19 @@ pub fn split_authority(auth: &str, default_port: u16) -> (String, u16) {
 
 impl Engine {
     pub fn new(rt: Arc<Runtime>, pipeline: Pipeline) -> Arc<Engine> {
-        let client = upstream::http_client().clone();
-        Arc::new(Engine { rt, pipeline: Arc::new(pipeline), client, conn_ids: AtomicU64::new(1) })
+        // Install the process-wide rustls provider up front (the upstream
+        // client is built lazily, and other TLS users rely on the default).
+        let _ = crate::certs::crypto_provider();
+        Arc::new(Engine { rt, pipeline: Arc::new(pipeline), conn_ids: AtomicU64::new(1) })
     }
 
     pub fn next_conn_id(&self) -> u64 {
         self.conn_ids.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn client(&self) -> &UpstreamClient {
-        &self.client
+    /// The shared upstream client (see [`upstream::http_client`]).
+    pub fn client(&self) -> UpstreamClient {
+        upstream::http_client()
     }
 
     /// Log + count a refused tunnel (no request row: no flow exists).
@@ -168,7 +174,7 @@ impl Engine {
 
     /// Decide refuse/splice/intercept for a tunnel. `user_agent` is the
     /// CONNECT request's UA when the front-end has one.
-    pub fn plan_tunnel(&self, conn: &ConnInfo, host: &str, port: u16, user_agent: Option<&str>) -> TunnelPlan {
+    pub async fn plan_tunnel(&self, conn: &ConnInfo, host: &str, port: u16, user_agent: Option<&str>) -> TunnelPlan {
         let policy = self.rt.get_policy(&conn.client_ip);
         let p = policy.as_deref();
         let refuse = |v: HostVerdict| {
@@ -182,10 +188,11 @@ impl Engine {
                 blocked: true,
                 reason: "DNS-over-TLS blocked so DNS filtering applies (port 853)".into(),
                 component: "doh".into(),
+                ..Default::default()
             });
         }
         if is_dot || should_splice(p, host, user_agent) {
-            let v = host_filter_verdict(Some(&self.rt.categories), p, host);
+            let v = self.spliced_host_verdict(p, host).await;
             if v.blocked {
                 return refuse(v);
             }
@@ -194,10 +201,35 @@ impl Engine {
         TunnelPlan::Intercept
     }
 
+    /// Everything that can judge a tunnel by its host alone: the host-scoped
+    /// url_filter rules, then the policy's DoH filter (unless an allow rule
+    /// matched, as on intercepted traffic).
+    async fn spliced_host_verdict(&self, p: Option<&Policy>, host: &str) -> HostVerdict {
+        let v = host_filter_verdict(Some(&self.rt.categories), p, host);
+        if v.blocked || v.allowed {
+            return v;
+        }
+        let host = crate::proxy::matching::normalize_host(host);
+        if let Some(p) = p
+            && p.doh.enabled
+            && host.parse::<std::net::IpAddr>().is_err()
+            && crate::dns::should_filter(&host, &p.doh)
+            && crate::dns::query_doh(&host, &p.doh.server).await
+        {
+            return HostVerdict {
+                blocked: true,
+                reason: format!("Domain blocked by DNS policy ({})", p.doh.server),
+                component: "doh".into(),
+                ..Default::default()
+            };
+        }
+        v
+    }
+
     /// Host-gate a tunnel we decided to splice late (non-HTTP payload).
-    fn late_splice_allowed(&self, conn: &ConnInfo, host: &str, port: u16) -> bool {
+    async fn late_splice_allowed(&self, conn: &ConnInfo, host: &str, port: u16) -> bool {
         let policy = self.rt.get_policy(&conn.client_ip);
-        let v = host_filter_verdict(Some(&self.rt.categories), policy.as_deref(), host);
+        let v = self.spliced_host_verdict(policy.as_deref(), host).await;
         if v.blocked {
             self.log_connection_block(&v, host, port, policy.as_deref(), &conn.client_ip);
             return false;
@@ -212,7 +244,8 @@ impl Engine {
     where
         IO: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
-        let _guard = AuthGuard::new(self.clone(), conn.conn_id);
+        let mut conn = conn;
+        conn.auth_lease = Some(Arc::new(AuthGuard::new(self.clone(), conn.conn_id)));
         let engine = self.clone();
         let c = conn.clone();
         let svc = service_fn(move |req| {
@@ -245,7 +278,7 @@ impl Engine {
         });
         let mut b = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
         b.http1().preserve_header_case(true);
-        b.http2().max_concurrent_streams(250);
+        b.http2().max_concurrent_streams(250).max_header_list_size(upstream::MAX_HEADER_LIST_SIZE);
         if let Err(e) = b.serve_connection_with_upgrades(TokioIo::new(io), svc).await {
             tracing::debug!("tunnel http: {e}");
         }
@@ -339,11 +372,14 @@ impl Engine {
                 }
             }
         }
+        if let Some(a) = upstream::parent_authorization(&uri) {
+            headers.insert(header::PROXY_AUTHORIZATION, a);
+        }
         let mut req = Request::new(std::mem::take(&mut flow.req_body).into_http());
         *req.method_mut() = flow.method.clone();
         *req.uri_mut() = uri;
         *req.headers_mut() = headers;
-        let resp = tokio::time::timeout(Duration::from_secs(120), self.client.request(req))
+        let resp = tokio::time::timeout(Duration::from_secs(120), upstream::http_client().request(req))
             .await
             .map_err(|_| "upstream response timed out".to_string())?
             .map_err(|e| {
@@ -368,16 +404,26 @@ impl Engine {
             || parts.status == StatusCode::NO_CONTENT
             || parts.status == StatusCode::NOT_MODIFIED;
         if !bodyless && self.pipeline.wants_response_body(flow) {
-            buffer_response(flow.response.as_mut().unwrap()).await;
+            // A body cut off mid-transfer must not reach the client as a
+            // complete (empty or partial) 200.
+            if let Err(e) = buffer_response(flow.response.as_mut().unwrap()).await {
+                flow.response = None;
+                return Err(format!("upstream body truncated: {e}"));
+            }
         }
         Ok(())
     }
 
-    async fn websocket(&self, flow: Flow, client_upgrade: hyper::upgrade::OnUpgrade) -> Response<HttpBody> {
-        match ws_relay(flow, client_upgrade).await {
+    async fn websocket(&self, mut flow: Flow, client_upgrade: hyper::upgrade::OnUpgrade) -> Response<HttpBody> {
+        let r = match ws_relay(&flow, client_upgrade).await {
             Ok(r) => r,
             Err(e) => text_response(StatusCode::BAD_GATEWAY, &format!("proxy: {e}")),
+        };
+        if flow.wf_component.is_empty() {
+            flow.wf_component = "websocket".into();
         }
+        crate::addons::log_request(&mut flow, r.status().as_u16());
+        r
     }
 
     // ------------------------------------------------------------ CONNECT
@@ -395,7 +441,7 @@ impl Engine {
         let (host, port) = split_authority(&auth, 443);
         let ua = req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok()).map(str::to_string);
         let on_upgrade = hyper::upgrade::on(&mut req);
-        match self.plan_tunnel(&conn, &host, port, ua.as_deref()) {
+        match self.plan_tunnel(&conn, &host, port, ua.as_deref()).await {
             TunnelPlan::Refuse(v) => text_response(StatusCode::FORBIDDEN, &format!("proxy: {}", v.reason)),
             TunnelPlan::Splice => {
                 let upstream = match upstream::connect(&host, port, UPSTREAM_TIMEOUT).await {
@@ -449,7 +495,7 @@ impl Engine {
             self.intercept_tls(io, conn, host, port).await;
         } else if looks_like_http(&first) {
             self.serve_tunnel_http(io, conn, TunnelTarget { host, port, scheme: "http" }).await;
-        } else if self.late_splice_allowed(&conn, &host, port) {
+        } else if self.late_splice_allowed(&conn, &host, port).await {
             match upstream::connect(&host, port, UPSTREAM_TIMEOUT).await {
                 Ok(up) => splice(io, up).await,
                 Err(e) => tracing::debug!("splice {host}:{port}: {e}"),
@@ -505,7 +551,7 @@ impl Engine {
         if looks_like_http(&first) {
             return self.serve_tunnel_http(tls, conn, target).await;
         }
-        if !self.late_splice_allowed(&conn, &target.host, port) {
+        if !self.late_splice_allowed(&conn, &target.host, port).await {
             return;
         }
         match upstream::connect_tls(&target.host, port, &[]).await {
@@ -551,12 +597,12 @@ fn request_url(req: &Request<Incoming>, tunnel: Option<&TunnelTarget>) -> Option
     }
 }
 
-async fn buffer_response(resp: &mut FlowResponse) {
-    let Body::Stream(stream) = std::mem::take(&mut resp.body) else { return };
+async fn buffer_response(resp: &mut FlowResponse) -> Result<(), String> {
+    let Body::Stream(stream) = std::mem::take(&mut resp.body) else { return Ok(()) };
     let declared = resp.headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<usize>().ok());
     if declared.is_some_and(|n| n > MAX_INSPECT_BYTES) {
         resp.body = Body::Stream(stream);
-        return;
+        return Ok(());
     }
     match collect_limited(stream, MAX_INSPECT_BYTES).await {
         Ok(Collected::Complete(raw)) => {
@@ -572,11 +618,9 @@ async fn buffer_response(resp: &mut FlowResponse) {
             }
         }
         Ok(Collected::TooLarge(rest)) => resp.body = Body::Stream(rest),
-        Err(e) => {
-            tracing::debug!("upstream body: {e}");
-            resp.set_body(Bytes::new());
-        }
+        Err(e) => return Err(e.to_string()),
     }
+    Ok(())
 }
 
 /// Turn the flow's response into what the client receives.
@@ -597,7 +641,7 @@ pub fn finish_response(flow: Flow) -> Response<HttpBody> {
 /// Relay a WebSocket upgrade: replay the handshake upstream over a fresh
 /// HTTP/1.1 connection and splice the two upgraded streams. Frames are opaque
 /// to every addon (same trade-off as a spliced tunnel).
-async fn ws_relay(flow: Flow, client_upgrade: hyper::upgrade::OnUpgrade) -> Result<Response<HttpBody>, String> {
+async fn ws_relay(flow: &Flow, client_upgrade: hyper::upgrade::OnUpgrade) -> Result<Response<HttpBody>, String> {
     let host = flow.host();
     let https = flow.url.scheme() == "https" || flow.url.scheme() == "wss";
     let port = flow.url.port().unwrap_or(if https { 443 } else { 80 });
@@ -654,10 +698,17 @@ async fn ws_relay(flow: Flow, client_upgrade: hyper::upgrade::OnUpgrade) -> Resu
     Ok(out)
 }
 
-/// Tells the auth gate when a client connection ends.
-struct AuthGuard {
+/// Tells the auth gate when a client connection (and every tunnel it
+/// opened) has ended.
+pub struct AuthGuard {
     engine: Arc<Engine>,
     conn_id: u64,
+}
+
+impl std::fmt::Debug for AuthGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthGuard").field("conn_id", &self.conn_id).finish()
+    }
 }
 
 impl AuthGuard {

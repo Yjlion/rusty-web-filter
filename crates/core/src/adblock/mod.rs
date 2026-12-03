@@ -268,16 +268,11 @@ impl AdblockStore {
         std::fs::read(self.dir().join("index.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
     }
 
-    fn update_index(&self, name: &str, f: impl FnOnce(Option<&mut IndexEntry>, &mut IndexDoc)) {
+    /// Read-modify-write index.json under the index lock.
+    fn update_index(&self, f: impl FnOnce(&mut IndexDoc)) {
         let _g = self.index_lock.lock();
         let mut doc = self.read_index();
-        if doc.lists.contains_key(name) {
-            let mut e = doc.lists.remove(name).unwrap();
-            f(Some(&mut e), &mut doc);
-            doc.lists.insert(name.to_string(), e);
-        } else {
-            f(None, &mut doc);
-        }
+        f(&mut doc);
         if let Ok(data) = serde_json::to_vec_pretty(&doc) {
             let _ = crate::config::atomic_write(&self.dir().join("index.json"), &data);
         }
@@ -310,8 +305,8 @@ impl AdblockStore {
         let url = src.url.clone();
         let res2 = result.clone();
         let now2 = now.clone();
-        self.update_index(name, move |e, doc| {
-            let mut entry = e.cloned().unwrap_or_default();
+        self.update_index(move |doc| {
+            let entry = doc.lists.entry(name.to_string()).or_default();
             entry.url = url;
             match &res2 {
                 Ok(rules) => {
@@ -321,7 +316,6 @@ impl AdblockStore {
                 }
                 Err(err) => entry.error = err.clone(),
             }
-            doc.lists.insert(name.to_string(), entry);
         });
         let rules = result?;
         self.invalidate();
@@ -366,7 +360,7 @@ impl AdblockStore {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.to_string()),
             _ => {}
         }
-        self.update_index(name, |_, doc| {
+        self.update_index(|doc| {
             doc.lists.remove(name);
         });
         self.invalidate();
@@ -468,6 +462,16 @@ impl AdblockStore {
         eng
     }
 
+    /// Lists in `lists` that are not downloaded yet, and whether their
+    /// first engine is still compiling. Meanwhile requests pass unfiltered
+    /// (fail open).
+    pub fn readiness(&self, lists: &[String]) -> (Vec<String>, bool) {
+        let (key, names) = Self::key(lists);
+        let (_, missing) = self.stat(&names);
+        let compiling = self.engines.lock().get(&key).is_some_and(|c| c.building && c.engine.is_none());
+        (missing, compiling)
+    }
+
     /// Compile synchronously (tests, diagnostics).
     pub fn engine_sync(&self, lists: &[String]) -> Option<Arc<CompiledEngine>> {
         let (key, names) = Self::key(lists);
@@ -544,5 +548,25 @@ mod tests {
         let out = inject_style(b"<html><head></head><body>x</body></html>", &cosmetic_css(&sel));
         assert!(String::from_utf8(out).unwrap().contains(".sponsor{display:none!important}\n</style></head>"));
         assert!(valid_name("easylist") && !valid_name("-x") && !valid_name("A"));
+    }
+
+    #[test]
+    fn index_updates_and_deletes() {
+        let dir = tempfile::tempdir().unwrap();
+        let st = AdblockStore::new(&AdblockSettings { dir: dir.path().to_string_lossy().into_owned(), ..Default::default() });
+        let set = |rules, updated: &str| {
+            st.update_index(|doc| {
+                let e = doc.lists.entry("easylist".into()).or_default();
+                e.rules = rules;
+                e.updated = updated.into();
+            })
+        };
+        set(1, "2026-01-01T00:00:00Z");
+        set(2, "2026-02-01T00:00:00Z");
+        let idx = st.read_index();
+        assert_eq!((idx.lists["easylist"].rules, idx.lists["easylist"].updated.as_str()), (2, "2026-02-01T00:00:00Z"));
+        st.delete("easylist").unwrap();
+        assert!(!st.read_index().lists.contains_key("easylist"));
+        assert!(st.status().iter().all(|m| m.rules == 0 && !m.installed));
     }
 }

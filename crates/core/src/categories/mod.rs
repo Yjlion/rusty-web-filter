@@ -275,6 +275,18 @@ pub fn valid_category_name(name: &str) -> bool {
         && name.chars().all(|c| c == '_' || c == '-' || c == '.' || c.is_alphanumeric())
 }
 
+/// A category as the UI and CLI list it.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct CategoryStatus {
+    pub name: String,
+    pub installed: bool,
+    /// Offered by the default list source.
+    pub known: bool,
+    pub count: i64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub updated: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct IndexDoc {
     #[serde(default)]
@@ -320,7 +332,13 @@ impl CategoryStore {
         if !valid_category_name(name) {
             return Err(format!("invalid category name {name:?}"));
         }
-        let mut base = base_url.unwrap_or(DEFAULT_LIST_BASE_URL).to_string();
+        // An explicit URL wins; otherwise the mirror the lists came from.
+        let recorded = self.source();
+        let mut base = base_url
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| if recorded.is_empty() { DEFAULT_LIST_BASE_URL.to_string() } else { recorded });
         if !base.ends_with('/') {
             base.push('/');
         }
@@ -366,9 +384,7 @@ impl CategoryStore {
         {
             let _g = INDEX_LOCK.lock();
             let mut doc = read_index(&dir);
-            if doc.source.is_empty() {
-                doc.source = base;
-            }
+            doc.source = base;
             doc.updated = meta.updated.clone();
             doc.categories.retain(|m| m.name != name);
             doc.categories.push(meta.clone());
@@ -376,6 +392,48 @@ impl CategoryStore {
         }
         self.invalidate(name);
         Ok(meta)
+    }
+
+    /// Base URL lists are downloaded from (recorded in index.json; empty =
+    /// the default).
+    pub fn source(&self) -> String {
+        read_index(&self.base()).source
+    }
+
+    /// Every known or installed category with its install state.
+    pub fn status(&self) -> Vec<CategoryStatus> {
+        let installed = self.list();
+        let mut names: Vec<String> = KNOWN_REMOTE_CATEGORIES.iter().map(|s| s.to_string()).collect();
+        names.extend(installed.iter().map(|m| m.name.clone()));
+        names.sort();
+        names.dedup();
+        let base = self.base();
+        names
+            .into_iter()
+            .map(|name| {
+                let meta = installed.iter().find(|m| m.name == name).cloned().unwrap_or_default();
+                CategoryStatus {
+                    installed: Self::domains_file(&base, &name).is_some(),
+                    known: KNOWN_REMOTE_CATEGORIES.contains(&name.as_str()),
+                    count: meta.count,
+                    updated: meta.updated,
+                    name,
+                }
+            })
+            .collect()
+    }
+
+    /// What `update` with no names refreshes: installed categories plus the
+    /// ones `referenced` (by policies), else every known category.
+    pub fn default_update_names(&self, referenced: &[String]) -> Vec<String> {
+        let mut names: Vec<String> = self.list().into_iter().map(|m| m.name).collect();
+        names.extend(referenced.iter().filter(|n| valid_category_name(n)).cloned());
+        names.sort();
+        names.dedup();
+        if names.is_empty() {
+            names = KNOWN_REMOTE_CATEGORIES.iter().map(|s| s.to_string()).collect();
+        }
+        names
     }
 
     pub fn delete(&self, name: &str) -> Result<(), String> {

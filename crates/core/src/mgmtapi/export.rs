@@ -30,6 +30,24 @@ fn cell(v: Option<&Value>) -> String {
     }
 }
 
+/// Spreadsheet apps run cells starting with these as formulas; logged
+/// values (user agents, URLs) are attacker-controlled.
+fn csv_safe(s: String) -> String {
+    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s }
+}
+
+/// A range bound: Unix seconds, or a local `YYYY-MM-DD` (start of that day,
+/// or its last second when `end_of_day`).
+fn parse_bound(v: &str, end_of_day: bool) -> Option<i64> {
+    let v = v.trim();
+    if let Ok(n) = v.parse::<i64>() {
+        return Some(n);
+    }
+    let d = chrono::NaiveDate::parse_from_str(v, "%Y-%m-%d").ok()?;
+    let t = if end_of_day { d.and_hms_opt(23, 59, 59)? } else { d.and_hms_opt(0, 0, 0)? };
+    t.and_local_timezone(chrono::Local).earliest().map(|t| t.timestamp())
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
@@ -101,8 +119,16 @@ pub async fn export_logs(State(s): State<Arc<MgmtServer>>, Query(q): Query<Expor
     if format != "csv" && format != "xlsx" {
         return json_error(StatusCode::BAD_REQUEST, "format must be one of ['csv', 'xlsx']");
     }
-    let start = q.start.and_then(|v| v.parse().ok()).unwrap_or(0);
-    let end = q.end.and_then(|v| v.parse().ok()).unwrap_or_else(now_ts);
+    let bound = |v: Option<String>, end: bool| match v.filter(|v| !v.trim().is_empty()) {
+        None => Ok(None),
+        Some(v) => parse_bound(&v, end).map(Some).ok_or(v),
+    };
+    let (start, end) = match (bound(q.start, false), bound(q.end, true)) {
+        (Ok(s), Ok(e)) => (s.unwrap_or(0), e.unwrap_or_else(now_ts)),
+        (Err(v), _) | (_, Err(v)) => {
+            return json_error(StatusCode::BAD_REQUEST, format!("invalid date {v:?}: use YYYY-MM-DD or Unix seconds"));
+        }
+    };
     let reader = s.rt.logs.reader().clone();
     let k2 = kind.clone();
     let rows = tokio::task::spawn_blocking(move || reader.rows_in_range(&k2, start, end)).await.unwrap_or_default();
@@ -120,7 +146,7 @@ pub async fn export_logs(State(s): State<Arc<MgmtServer>>, Query(q): Query<Expor
         let mut w = csv::Writer::from_writer(vec![]);
         let _ = w.write_record(columns);
         for r in &rows {
-            let _ = w.write_record(columns.iter().map(|c| cell(r.get(*c))));
+            let _ = w.write_record(columns.iter().map(|c| csv_safe(cell(r.get(*c)))));
         }
         (w.into_inner().unwrap_or_default(), "text/csv", "csv")
     } else {
@@ -134,4 +160,25 @@ pub async fn export_logs(State(s): State<Arc<MgmtServer>>, Query(q): Query<Expor
     r.headers_mut()
         .insert(header::CONTENT_DISPOSITION, HeaderValue::from_str(&format!("attachment; filename=\"{base}.{ext}\"")).unwrap());
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formulas_are_neutralised() {
+        assert_eq!(csv_safe("=HYPERLINK(\"x\")".into()), "'=HYPERLINK(\"x\")");
+        assert_eq!(csv_safe("@SUM(1)".into()), "'@SUM(1)");
+        assert_eq!(csv_safe("Mozilla/5.0".into()), "Mozilla/5.0");
+    }
+
+    #[test]
+    fn date_bounds() {
+        assert_eq!(parse_bound("1700000000", false), Some(1_700_000_000));
+        let s = parse_bound("2026-12-01", false).unwrap();
+        let e = parse_bound("2026-12-01", true).unwrap();
+        assert_eq!(e - s, 86_399);
+        assert!(parse_bound("12/01/2026", false).is_none());
+    }
 }

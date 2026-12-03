@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="doc.tools">Tools — WebFilter Proxy</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="tailwind.css" />
   <link rel="stylesheet" href="theme.css" />
   <script src="chrome.js"></script>
@@ -147,17 +148,17 @@
                   <span class="text-xs font-medium text-gray-500" data-i18n="tools.typeLabel">Type:</span>
                   <span class="badge bg-blue-100 text-blue-700">image</span>
                   <span class="text-xs font-medium text-gray-500 ml-2" data-i18n="tools.nsfwLabel">NSFW:</span>
-                  <span class="badge" :class="scan.result.nsfw ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'"
-                        x-text="scan.result.nsfw ? 'Yes' : 'No'"></span>
+                  <span class="badge" :class="scan.result?.nsfw ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'"
+                        x-text="scan.result?.nsfw ? 'Yes' : 'No'"></span>
                 </div>
-                <div x-show="scan.result.detections && scan.result.detections.length > 0" class="overflow-x-auto">
+                <div x-show="scan.result?.detections && scan.result?.detections.length > 0" class="overflow-x-auto">
                   <table class="w-full text-xs border-collapse">
                     <thead><tr class="border-b border-gray-100 text-left">
                       <th class="py-1.5 pr-4 font-medium text-gray-500 uppercase" data-i18n="tools.colClass">Class</th>
                       <th class="py-1.5 pr-4 font-medium text-gray-500 uppercase" data-i18n="tools.colScore">Score</th>
                     </tr></thead>
                     <tbody>
-                      <template x-for="(d, i) in scan.result.detections" :key="i">
+                      <template x-for="(d, i) in (scan.result?.detections || [])" :key="i">
                         <tr class="border-b border-gray-50">
                           <td class="py-1 pr-4 font-mono text-gray-700" x-text="d.class"></td>
                           <td class="py-1 pr-4 text-gray-600" x-text="typeof d.score === 'number' ? d.score.toFixed(3) : d.score"></td>
@@ -169,16 +170,16 @@
               </div>
 
               <!-- Scan result: page type -->
-              <div x-show="scan.result && scan.result.type === 'page'" x-cloak class="space-y-3">
+              <div x-show="scan.result && scan.result?.type === 'page'" x-cloak class="space-y-3">
                 <div class="flex flex-wrap items-center gap-3">
                   <span class="badge bg-blue-100 text-blue-700">page</span>
                   <span class="text-xs font-medium text-gray-500">Text NSFW:</span>
-                  <span class="badge" :class="scan.result.text && scan.result.text.nsfw ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'"
-                        x-text="scan.result.text && scan.result.text.nsfw ? 'Yes' : 'No'"></span>
+                  <span class="badge" :class="scan.result?.text && scan.result?.text.nsfw ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'"
+                        x-text="scan.result?.text && scan.result?.text.nsfw ? 'Yes' : 'No'"></span>
                   <span class="text-xs text-gray-400"
-                        x-text="scan.result.text ? ('keyword_score: ' + (scan.result.text.keyword_score ?? '—') + ' / threshold: ' + (scan.result.text.threshold ?? '—')) : ''"></span>
+                        x-text="scan.result?.text ? ('keyword_score: ' + (scan.result?.text.keyword_score ?? '—') + ' / threshold: ' + (scan.result?.text.threshold ?? '—')) : ''"></span>
                 </div>
-                <div x-show="scan.result.images && scan.result.images.length > 0" class="overflow-x-auto">
+                <div x-show="scan.result?.images && scan.result?.images.length > 0" class="overflow-x-auto">
                   <table class="w-full text-xs border-collapse">
                     <thead><tr class="border-b border-gray-100 text-left">
                       <th class="py-1.5 pr-4 font-medium text-gray-500 uppercase" data-i18n="tools.colImageUrl">Image URL</th>
@@ -186,7 +187,7 @@
                       <th class="py-1.5 font-medium text-gray-500 uppercase" data-i18n="tools.colTopDetection">Top Detection / Error</th>
                     </tr></thead>
                     <tbody>
-                      <template x-for="(img, i) in scan.result.images" :key="i">
+                      <template x-for="(img, i) in (scan.result?.images || [])" :key="i">
                         <tr class="border-b border-gray-50">
                           <td class="py-1 pr-4 font-mono text-gray-600 max-w-xs truncate" :title="img.url" x-text="img.url"></td>
                           <td class="py-1 pr-4">
@@ -203,11 +204,11 @@
               </div>
 
               <!-- Scan result: other / error -->
-              <div x-show="scan.result && (scan.result.type === 'other' || scan.result.type === 'error')" x-cloak>
+              <div x-show="scan.result && (scan.result?.type === 'other' || scan.result?.type === 'error')" x-cloak>
                 <div class="text-sm text-gray-600 bg-gray-50 rounded-lg px-4 py-3">
-                  <span class="font-medium" x-text="scan.result ? scan.result.type : ''"></span>
+                  <span class="font-medium" x-text="scan.result ? scan.result?.type : ''"></span>
                   <span class="ml-2 text-gray-500"
-                        x-text="scan.result ? (scan.result.content_type || scan.result.error || '') : ''"></span>
+                        x-text="scan.result ? (scan.result?.content_type || scan.result?.error || '') : ''"></span>
                 </div>
               </div>
             </div>
@@ -404,16 +405,16 @@
                 <div class="flex flex-wrap items-center gap-3">
                   <span class="text-xs font-medium text-gray-500" data-i18n="tools.simPolicy">Policy:</span>
                   <span class="badge bg-blue-100 text-blue-700"
-                        x-text="sim.result.policy || (sim.result.action === 'no_policy' ? 'none' : '—')"></span>
+                        x-text="sim.result?.policy || (sim.result?.action === 'no_policy' ? 'none' : '—')"></span>
                   <span class="text-xs font-medium text-gray-500 ml-2" data-i18n="tools.simAction">Result:</span>
                   <span class="badge"
-                        :class="sim.result.action === 'blocked' ? 'bg-red-100 text-red-700'
-                              : sim.result.action === 'allowed' || sim.result.action === 'ok' ? 'bg-green-100 text-green-700'
+                        :class="sim.result?.action === 'blocked' ? 'bg-red-100 text-red-700'
+                              : sim.result?.action === 'allowed' || sim.result?.action === 'ok' ? 'bg-green-100 text-green-700'
                               : 'bg-gray-100 text-gray-700'"
-                        x-text="sim.result.action"></span>
+                        x-text="sim.result?.action"></span>
                 </div>
-                <div class="text-xs text-gray-500" x-text="sim.result.schedule_note"></div>
-                <div x-show="sim.result.decisions && sim.result.decisions.length > 0" class="overflow-x-auto">
+                <div class="text-xs text-gray-500" x-text="sim.result?.schedule_note"></div>
+                <div x-show="sim.result?.decisions && sim.result?.decisions.length > 0" class="overflow-x-auto">
                   <table class="w-full text-xs border-collapse">
                     <thead><tr class="border-b border-gray-100 text-left">
                       <th class="py-1.5 pr-4 font-medium text-gray-500 uppercase" data-i18n="tools.simComponent">Component</th>
@@ -421,7 +422,7 @@
                       <th class="py-1.5 font-medium text-gray-500 uppercase" data-i18n="tools.simReason">Reason</th>
                     </tr></thead>
                     <tbody>
-                      <template x-for="(d, i) in sim.result.decisions" :key="i">
+                      <template x-for="(d, i) in (sim.result?.decisions || [])" :key="i">
                         <tr class="border-b border-gray-50">
                           <td class="py-1 pr-4 font-mono text-gray-700" x-text="d.component"></td>
                           <td class="py-1 pr-4 text-gray-600" x-text="d.action"></td>

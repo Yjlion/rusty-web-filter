@@ -183,15 +183,18 @@ pub fn decode_frames(bytes: &[u8]) -> Option<Vec<RgbaImage>> {
     let format = image::guess_format(bytes).ok()?;
     let reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let dims_ok = |w: u32, h: u32| (w as u64) * (h as u64) <= MAX_PIXELS && w > 0 && h > 0;
+    // Frames spread over the first MAX_FRAMES * FRAME_STRIDE (first and last
+    // included), so a short animation cannot hide content behind a benign
+    // first frame.
     let frames_of = |frames: image::Frames<'_>| -> Option<Vec<RgbaImage>> {
-        let out: Vec<RgbaImage> = frames
+        let all: Vec<RgbaImage> = frames
             .take(MAX_FRAMES * FRAME_STRIDE)
             .filter_map(Result::ok)
-            .step_by(FRAME_STRIDE)
-            .take(MAX_FRAMES)
             .map(|f| f.into_buffer())
             .filter(|b| dims_ok(b.width(), b.height()))
             .collect();
+        let keep = sample_indices(all.len(), MAX_FRAMES);
+        let out: Vec<RgbaImage> = all.into_iter().enumerate().filter(|(i, _)| keep.contains(i)).map(|(_, f)| f).collect();
         (!out.is_empty()).then_some(out)
     };
     match format {
@@ -220,6 +223,16 @@ pub fn decode_frames(bytes: &[u8]) -> Option<Vec<RgbaImage>> {
             Some(vec![img.to_rgba8()])
         }
     }
+}
+
+/// Up to `k` indices spread evenly over `0..n`, first and last included.
+fn sample_indices(n: usize, k: usize) -> Vec<usize> {
+    if n <= k || k < 2 {
+        return (0..n.min(k.max(1))).collect();
+    }
+    let mut v: Vec<usize> = (0..k).map(|i| i * (n - 1) / (k - 1)).collect();
+    v.dedup();
+    v
 }
 
 /// Detailed scores for the most NSFW frame; None when undecodable.
@@ -296,6 +309,33 @@ mod tests {
         // higher (Go engine: 0.145 vs 0.000).
         assert!(nude.nsfw() > 0.05 && nude.nsfw() > scene.nsfw() * 10.0, "{nude:?} vs {scene:?}");
         assert!(score(b"not an image").is_none());
+    }
+
+    #[test]
+    fn frame_sampling_covers_short_and_long_animations() {
+        assert_eq!(sample_indices(0, 3), Vec::<usize>::new());
+        assert_eq!(sample_indices(2, 3), vec![0, 1]);
+        assert_eq!(sample_indices(3, 3), vec![0, 1, 2]);
+        assert_eq!(sample_indices(12, 3), vec![0, 5, 11]);
+        assert_eq!(sample_indices(5, 1), vec![0]);
+    }
+
+    #[test]
+    fn later_animation_frame_is_scored() {
+        // QA: a benign first frame used to hide the rest of a short GIF.
+        let td = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/testdata/");
+        let frame = |f: &str| {
+            let img = image::load_from_memory(&std::fs::read(format!("{td}{f}")).unwrap()).unwrap();
+            image::Frame::new(image::imageops::resize(&img.to_rgba8(), 224, 224, image::imageops::FilterType::Triangle))
+        };
+        let mut gif = vec![];
+        {
+            let mut enc = image::codecs::gif::GifEncoder::new(&mut gif);
+            enc.encode_frames([frame("scene.jpg"), frame("nude.jpg")]).unwrap();
+        }
+        let animated = score(&gif).unwrap();
+        let still = score(&std::fs::read(format!("{td}scene.jpg")).unwrap()).unwrap();
+        assert!(animated > still + 0.02, "animated {animated} vs first frame alone {still}");
     }
 
     #[test]

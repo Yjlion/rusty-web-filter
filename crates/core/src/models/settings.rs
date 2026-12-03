@@ -7,6 +7,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::de::{clean_list, null_default, trim};
 use super::listen::ListenSpec;
 
+/// The UI and API listen on this machine only unless configured otherwise:
+/// with sign-in off, anyone who can reach them is an administrator.
+pub const DEFAULT_MGMT_HOST: &str = "127.0.0.1";
+
 fn default_listen() -> Vec<String> {
     vec!["0.0.0.0:8080".into(), "socks5@127.0.0.1:1080".into()]
 }
@@ -337,7 +341,7 @@ macro_rules! settings_struct {
 
 settings_struct! {
     proxy_listen: Vec<String> = default_listen(),
-    mgmt_host: String = "0.0.0.0".into(),
+    mgmt_host: String = DEFAULT_MGMT_HOST.into(),
     mgmt_port: u16 = 8000,
     /// Serve the management UI/API over HTTPS.
     mgmt_tls: bool = false,

@@ -153,6 +153,26 @@ pub fn tokenize(text: &str) -> Vec<Token> {
     out
 }
 
+/// Approximate word count without allocating: spaced-script words plus
+/// one word per two characters of unspaced scripts (CJK, Thai, ...).
+pub fn word_count(text: &str) -> usize {
+    let (mut words, mut unspaced, mut in_word) = (0usize, 0usize, false);
+    for c in text.chars() {
+        if is_unspaced(c) {
+            unspaced += 1;
+            in_word = false;
+        } else if is_word(c) {
+            if !in_word {
+                words += 1;
+                in_word = true;
+            }
+        } else {
+            in_word = false;
+        }
+    }
+    words + unspaced / 2
+}
+
 pub fn phrase_key(s: &str) -> String {
     tokenize(s).into_iter().map(|t| t.text).collect::<Vec<_>>().join(" ")
 }

@@ -167,6 +167,22 @@ async fn resolve_both(host: &str, server: &str) -> (Vec<Message>, Option<String>
 
 static CACHE: LazyLock<Mutex<HashMap<(String, String), (bool, Instant)>>> = LazyLock::new(Default::default);
 
+#[derive(Debug, Clone)]
+pub struct DohFailure {
+    pub server: String,
+    at: Instant,
+    /// Unix seconds.
+    pub ts: i64,
+}
+
+static LAST_FAILURE: LazyLock<Mutex<Option<DohFailure>>> = LazyLock::new(|| Mutex::new(None));
+
+/// The last DoH lookup failure within `window` (lookups that fail let the
+/// site through, so the admin should hear about it).
+pub fn recent_failure(window: Duration) -> Option<DohFailure> {
+    LAST_FAILURE.lock().clone().filter(|f| f.at.elapsed() < window)
+}
+
 /// Whether the DoH server answers `host` with a block. Fails open; verdicts
 /// are cached for the answer TTL (capped).
 pub async fn query_doh(host: &str, server: &str) -> bool {
@@ -178,7 +194,8 @@ pub async fn query_doh(host: &str, server: &str) -> bool {
     }
     let (msgs, _) = resolve_both(host, server).await;
     let (blocked, ttl) = if msgs.is_empty() {
-        tracing::warn!("doh_filter: lookup failed for {host} via {server}");
+        tracing::warn!("doh_filter: lookup failed for {host} via {server}; allowing (fail open)");
+        *LAST_FAILURE.lock() = Some(DohFailure { server: server.to_string(), at: Instant::now(), ts: now_ts() });
         (false, FAIL_TTL)
     } else {
         let (b, detail, ttl) = classify(&msgs);

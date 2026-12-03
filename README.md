@@ -83,9 +83,9 @@ webfilter run          proxy + management UI in one process
 webfilter proxy        proxy engine only
 webfilter mgmt         management UI only
 webfilter tray         system-tray controller
-webfilter categories update [--keep porn,gambling]
-webfilter adblock update [list...] | status
-webfilter oui update
+webfilter categories list | update [name...] | delete name...
+webfilter adblock    list | update [name...] | delete name...
+webfilter oui        list | update           | delete
 webfilter tun status | cleanup        (alias: tun2socks)
 webfilter gateway status | cleanup
 webfilter config validate
@@ -93,7 +93,7 @@ webfilter service install|uninstall|start|stop|status   (Windows)
 webfilter version
 ```
 
-All commands take `--settings <path>` (default `config/settings.json`, or
+All commands take `--settings <path>`, before or after the command (default `config/settings.json`, or
 `$WEBFILTER_SETTINGS`). Log verbosity: `WEBFILTER_LOG=debug`.
 
 ### Docker
@@ -110,7 +110,23 @@ Settings and policies use exactly the gowebfilter schema; see
 compatibility) and gains an `ipv6` switch.
 
 `PUT /api/settings` answers with `restart_required: [...]`, which is now
-empty except for `cert_dir`, `logs_dir` and `policies_dir`.
+empty except for `cert_dir`, `logs_dir` and `policies_dir`. Runtime
+directories that `settings.json` does not set live beside the config
+directory, not in the current working directory.
+
+### Management UI access
+
+With sign-in off (the default) the management UI only answers requests
+addressed to an IP address, `localhost`, the configured `mgmt_host` or this
+machine's host name; any other name gets `421`. This stops DNS-rebinding
+pages from reading the CA key through a visitor's browser. To reach the UI
+by another name, turn on sign-in. PAC/WPAD files and the public CA
+certificate answer on any name.
+
+Failed sign-ins are throttled per client address. Behind a reverse proxy
+every user shares the proxy's address, so one person's failed sign-ins slow
+down everyone: protect the UI with the reverse proxy's own authentication,
+or connect to it directly.
 
 ## TUN capture and gateway mode
 

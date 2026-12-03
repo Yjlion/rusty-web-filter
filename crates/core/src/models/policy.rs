@@ -423,6 +423,10 @@ impl<'de> Deserialize<'de> for UrlFilterConfig {
                 }
                 // A legacy whitelist with no categories never blocked anything.
                 if mode == UrlFilterMode::Whitelist && actions.is_empty() {
+                    tracing::warn!(
+                        "url_filter: legacy whitelist without categories is treated as allow-all; \
+                         re-save the policy in the editor to make unlisted sites blocked"
+                    );
                     mode = UrlFilterMode::Blacklist;
                 }
             }
@@ -537,6 +541,56 @@ impl Policy {
 
     pub fn from_json(data: &[u8]) -> serde_json::Result<Policy> {
         serde_json::from_slice(data)
+    }
+
+    /// Parse a policy submitted through the API: the legacy downgrade of an
+    /// empty whitelist (an old file format quirk) is not applied, so asking
+    /// for "block unlisted sites" never silently becomes "allow everything".
+    /// The result is validated.
+    pub fn from_api_json(data: &[u8]) -> Result<Policy, String> {
+        let raw: serde_json::Value = serde_json::from_slice(data).map_err(|e| e.to_string())?;
+        let mut p: Policy = serde_json::from_value(raw.clone()).map_err(|e| e.to_string())?;
+        let asked_whitelist =
+            raw.pointer("/url_filter/mode").and_then(|m| m.as_str()).is_some_and(|m| m.trim().eq_ignore_ascii_case("whitelist"));
+        if asked_whitelist {
+            p.url_filter.mode = UrlFilterMode::Whitelist;
+        }
+        p.validate()?;
+        Ok(p)
+    }
+
+    /// Reject values that would be stored but could never work.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.name.trim().is_empty() {
+            return Err("policy name is required".into());
+        }
+        for ip in &self.source_ips {
+            let t = ip.trim();
+            let ok = if t.contains('/') { t.parse::<ipnet::IpNet>().is_ok() } else { crate::state::parse_client_ip(t).is_some() };
+            if !ok {
+                return Err(format!("invalid source IP or CIDR {ip:?}"));
+            }
+        }
+        for mac in &self.source_macs {
+            if crate::macutil::normalize(mac).is_none() {
+                return Err(format!("invalid MAC address {mac:?}"));
+            }
+        }
+        for (what, t) in
+            [("text_classifier", self.text_classifier.threshold), ("image_classifier", self.image_classifier.threshold)]
+        {
+            if !(0.0..=1.0).contains(&t) {
+                return Err(format!("{what}.threshold must be between 0 and 1 (got {t})"));
+            }
+        }
+        for w in &self.schedule.active_windows {
+            for t in [&w.start, &w.end] {
+                if crate::models::schedule::parse_hhmm(t).is_none() {
+                    return Err(format!("invalid schedule time {t:?} (use HH:MM)"));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Pretty JSON with two-space indent (the on-disk format).

@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{MgmtServer, SESSION_COOKIE, TlsConn, json_error, json_response, session_token};
+use super::{MgmtServer, SESSION_COOKIE, TlsConn, json_error, json_response};
 use crate::config::{PolicyStoreError, save_settings};
 use crate::logstore::{PolicyChangeEntry, now_ts};
 use crate::metrics::VERSION;
@@ -39,7 +39,12 @@ pub struct LoginBody {
     password: String,
 }
 
-pub async fn login(State(s): S, tls: Option<axum::Extension<TlsConn>>, body: Bytes) -> Response {
+pub async fn login(
+    State(s): S,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    tls: Option<axum::Extension<TlsConn>>,
+    body: Bytes,
+) -> Response {
     let Ok(b) = serde_json::from_slice::<LoginBody>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid request body");
     };
@@ -47,23 +52,36 @@ pub async fn login(State(s): S, tls: Option<axum::Extension<TlsConn>>, body: Byt
     if c.password_hash.is_empty() || !c.auth_enabled {
         return json_response(StatusCode::OK, json!({"ok": true}));
     }
+    let ip = addr.ip();
+    if let Some(wait) = s.sessions.locked_for(ip) {
+        let secs = wait.as_secs().max(1);
+        let mut r = json_error(StatusCode::TOO_MANY_REQUESTS, format!("Too many failed logins. Try again in {secs} s."));
+        r.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        return r;
+    }
     let (pw, hash) = (b.password, c.password_hash.clone());
     let ok = tokio::task::spawn_blocking(move || crate::pwhash::verify(&pw, &hash)).await.unwrap_or(false);
     if !ok {
+        s.sessions.record_failure(ip);
+        tracing::warn!("mgmt: failed login from {ip}");
         return json_error(StatusCode::UNAUTHORIZED, "Invalid password");
     }
+    s.sessions.record_success(ip);
     let secure = if tls.is_some() { "; Secure" } else { "" };
     let cookie = format!(
         "{SESSION_COOKIE}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{secure}",
-        session_token(&c.secret_key, &c.password_hash),
-        7 * 24 * 3600
+        s.sessions.create(&c.password_hash),
+        super::session::SESSION_TTL.as_secs()
     );
     let mut r = json_response(StatusCode::OK, json!({"ok": true}));
     r.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
     r
 }
 
-pub async fn logout() -> Response {
+pub async fn logout(State(s): S, headers: axum::http::HeaderMap) -> Response {
+    if let Some(tok) = super::cookie_value(&headers, SESSION_COOKIE) {
+        s.sessions.revoke(tok);
+    }
     let mut r = json_response(StatusCode::OK, json!({"ok": true}));
     r.headers_mut()
         .insert(header::SET_COOKIE, HeaderValue::from_static("wf_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"));
@@ -103,8 +121,71 @@ pub async fn status(State(s): S) -> Response {
     json_response(
         StatusCode::OK,
         json!({"proxy_running": port_open(port).await, "proxy_port": port, "proxy_listen": c.proxy_listen, "mgmt_port": c.mgmt_port,
+               "policy_count": s.rt.policies().len(), "warnings": status_warnings(&s),
                "recent_blocks": blocks, "recent_requests": requests, "tun2socks": tun_status_value(&s), "gateway": gateway_status_value(&s)}),
     )
+}
+
+fn warning(code: &str, message: String) -> Value {
+    json!({"code": code, "message": message})
+}
+
+/// Conditions an administrator must know about: filtering that is silently
+/// off or open, and an unprotected management UI.
+pub fn status_warnings(s: &MgmtServer) -> Vec<Value> {
+    let c = s.rt.settings();
+    let mut out = vec![];
+    if crate::app::mgmt_exposed_without_auth(&c) {
+        out.push(warning(
+            "mgmt_exposed",
+            format!(
+                "The management UI listens on {} with sign-in off, so any device that can reach port {} can change settings. Turn on Authentication below, or set the management host to 127.0.0.1.",
+                c.mgmt_host, c.mgmt_port
+            ),
+        ));
+    }
+    for e in s.rt.policy_errors() {
+        out.push(warning("policy_file", format!("Policy file {} could not be loaded: {}", e.file, e.error)));
+    }
+    if let Some(name) = c.default_policy.as_deref().filter(|n| !n.trim().is_empty())
+        && !s.rt.policies().iter().any(|p| p.name == name)
+    {
+        out.push(warning("default_policy", format!("The default policy \"{name}\" does not exist.")));
+    }
+    if let Some(f) = crate::dns::recent_failure(std::time::Duration::from_secs(600)) {
+        out.push(warning(
+            "doh_failed",
+            format!("DNS filter server {} did not answer recently; sites were allowed while it was unreachable.", f.server),
+        ));
+    }
+    for p in s.rt.policies().iter().filter(|p| !p.inactive && p.adblock.enabled) {
+        let lists = if p.adblock.lists.is_empty() {
+            crate::adblock::DEFAULT_LISTS.iter().map(|s| s.to_string()).collect()
+        } else {
+            p.adblock.lists.clone()
+        };
+        let (missing, compiling) = s.rt.adblock.readiness(&lists);
+        if !missing.is_empty() {
+            out.push(warning(
+                "adblock_missing",
+                format!(
+                    "Policy \"{}\": ad-block lists not downloaded yet ({}); ads are not blocked until they are.",
+                    p.name,
+                    missing.join(", ")
+                ),
+            ));
+        } else if compiling {
+            out.push(warning(
+                "adblock_compiling",
+                format!("Policy \"{}\": ad-block lists are being compiled; ads pass until ready.", p.name),
+            ));
+        }
+    }
+    out
+}
+
+pub async fn policy_errors(State(s): S) -> Response {
+    json_response(StatusCode::OK, json!({"errors": s.rt.policy_errors()}))
 }
 
 pub async fn tun_status(State(s): S) -> Response {
@@ -137,23 +218,28 @@ fn audit(s: &MgmtServer, action: &str, name: &str, old: &str, addr: &SocketAddr)
     });
 }
 
+/// The enforced policy set (a policy whose file broke shows its last good
+/// version with `load_error`), so the list matches what clients get.
 pub async fn list_policies(State(s): S) -> Response {
-    match s.rt.policy_store().list() {
-        Ok(l) => json_response(StatusCode::OK, l),
-        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-    }
+    let l: Vec<Value> = s.rt.policy_entries().iter().map(|e| e.to_json()).collect();
+    json_response(StatusCode::OK, l)
 }
 
 pub async fn get_policy(State(s): S, Path(name): Path<String>) -> Response {
+    let file = format!("{}.json", crate::config::safe_name(&name));
+    if let Some(e) = s.rt.policy_entries().into_iter().find(|e| e.file == file) {
+        return json_response(StatusCode::OK, e.to_json());
+    }
+    // Not enforced: either absent, or a file that has never parsed.
     match s.rt.policy_store().get(&name) {
         Ok(p) => json_response(StatusCode::OK, p),
         Err(PolicyStoreError::NotFound) => json_error(StatusCode::NOT_FOUND, format!("Policy '{name}' not found")),
-        Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => json_error(StatusCode::UNPROCESSABLE_ENTITY, format!("Policy file {file} is broken and not in use: {e:#}")),
     }
 }
 
 fn parse_policy(body: &[u8]) -> Result<Policy, Response> {
-    Policy::from_json(body).map_err(|e| json_error(StatusCode::BAD_REQUEST, format!("invalid policy body: {e}")))
+    Policy::from_api_json(body).map_err(|e| json_error(StatusCode::BAD_REQUEST, format!("invalid policy body: {e}")))
 }
 
 pub async fn create_policy(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, body: Bytes) -> Response {
@@ -167,8 +253,22 @@ pub async fn create_policy(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAdd
             s.rt.reload_policies();
             json_response(StatusCode::CREATED, p)
         }
-        Err(PolicyStoreError::Exists) => json_error(StatusCode::CONFLICT, format!("Policy '{}' already exists", p.name)),
+        Err(PolicyStoreError::Exists) => conflict(&s, &p.name),
         Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// 409 naming the policy that owns the file (names that differ only in
+/// characters a file name cannot hold, like "a b" and "a_b", share one).
+fn conflict(s: &MgmtServer, name: &str) -> Response {
+    let existing = s.rt.policy_store().get(name).map(|p| p.name).unwrap_or_default();
+    if existing.is_empty() || existing == name {
+        json_error(StatusCode::CONFLICT, format!("Policy '{name}' already exists"))
+    } else {
+        json_error(
+            StatusCode::CONFLICT,
+            format!("Policy '{name}' would use the same file as existing policy '{existing}'; choose a different name"),
+        )
     }
 }
 
@@ -189,7 +289,7 @@ pub async fn update_policy(
             json_response(StatusCode::OK, p)
         }
         Err(PolicyStoreError::NotFound) => json_error(StatusCode::NOT_FOUND, format!("Policy '{name}' not found")),
-        Err(PolicyStoreError::Exists) => json_error(StatusCode::CONFLICT, format!("Policy '{}' already exists", p.name)),
+        Err(PolicyStoreError::Exists) => conflict(&s, &p.name),
         Err(e) => json_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -223,10 +323,12 @@ pub async fn update_settings(State(s): S, body: Bytes) -> Response {
     if let Err(e) = save_settings(&s.rt.settings_path, &merged) {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
     }
+    if merged.password_hash != before.password_hash || (before.auth_enabled && !merged.auth_enabled) {
+        s.sessions.revoke_all();
+    }
     let pending = s.rt.apply_settings(merged.clone());
     let mut dto = settingsvc::settings_dto(&merged);
     dto["restart_required"] = json!(pending);
-    let _ = before;
     json_response(StatusCode::OK, dto)
 }
 
@@ -292,7 +394,25 @@ pub async fn ca_cert(State(s): S) -> Response {
     download(s.rt.leaf_issuer.ca().cert_pem.clone(), "application/x-x509-ca-cert", "webfilter-ca-cert.pem")
 }
 
-pub async fn certs_export(State(s): S) -> Response {
+/// With sign-in off, anyone who can reach the management port is an admin.
+/// Material that compromises every client (the CA private key, password
+/// hashes) is only handed out to this machine in that case.
+fn secrets_refused(s: &MgmtServer, addr: &SocketAddr) -> Option<Response> {
+    let c = s.rt.settings();
+    let auth_on = c.auth_enabled && !c.password_hash.is_empty();
+    let local = crate::state::parse_client_ip(&addr.ip().to_string()).is_some_and(|ip| ip.is_loopback());
+    (!auth_on && !local).then(|| {
+        json_error(
+            StatusCode::FORBIDDEN,
+            "Turn on management sign-in (Settings > Authentication) to export keys from another device, or use this page on the server itself.",
+        )
+    })
+}
+
+pub async fn certs_export(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>) -> Response {
+    if let Some(r) = secrets_refused(&s, &addr) {
+        return r;
+    }
     download(s.rt.leaf_issuer.ca().bundle_pem(), "application/x-pem-file", "webfilter-ca.pem")
 }
 
@@ -328,10 +448,15 @@ pub async fn categories(State(s): S) -> Response {
         body.entry(k).or_insert(v);
     }
     body.insert("available".into(), json!(crate::categories::KNOWN_REMOTE_CATEGORIES));
+    body.insert("lists".into(), json!(s.rt.categories.status()));
+    body.insert("in_use".into(), json!(crate::state::categories_referenced(&s.rt.policies())));
+    let src = s.rt.categories.source();
+    body.insert("source".into(), json!(if src.is_empty() { crate::categories::DEFAULT_LIST_BASE_URL.to_string() } else { src }));
     json_response(StatusCode::OK, Value::Object(body))
 }
 
 pub async fn category_download(State(s): S, Path(name): Path<String>) -> Response {
+    s.rt.categories.configure(&s.rt.settings().categories_dir);
     match s.rt.categories.download(&name, None).await {
         Ok(m) => json_response(StatusCode::OK, m),
         Err(e) => json_error(StatusCode::BAD_GATEWAY, e),
@@ -345,14 +470,30 @@ pub async fn category_delete(State(s): S, Path(name): Path<String>) -> Response 
     }
 }
 
-/// Refresh every installed category.
-pub async fn categories_update(State(s): S) -> Response {
-    let mut results = serde_json::Map::new();
-    for m in s.rt.categories.list() {
-        let r = s.rt.categories.download(&m.name, None).await;
-        results.insert(m.name, json!(r.map(|_| "ok".to_string()).unwrap_or_else(|e| e)));
+#[derive(Deserialize, Default)]
+pub struct UpdateAllQuery {
+    all: Option<String>,
+}
+
+/// Refresh every installed category (and the ones policies use);
+/// `?all=1` also downloads every known category.
+pub async fn categories_update(State(s): S, Query(q): Query<UpdateAllQuery>) -> Response {
+    let st = &s.rt.categories;
+    st.configure(&s.rt.settings().categories_dir);
+    let mut names = st.default_update_names(&crate::state::categories_referenced(&s.rt.policies()));
+    if q.all.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")) {
+        names.extend(crate::categories::KNOWN_REMOTE_CATEGORIES.iter().map(|s| s.to_string()));
+        names.sort();
+        names.dedup();
     }
-    json_response(StatusCode::OK, json!({"results": results, "categories": s.rt.categories.list()}))
+    let mut results = serde_json::Map::new();
+    let mut failed = 0;
+    for n in names {
+        let r = st.download(&n, None).await;
+        failed += r.is_err() as usize;
+        results.insert(n, json!(r.map(|_| "ok".to_string()).unwrap_or_else(|e| e)));
+    }
+    json_response(StatusCode::OK, json!({"results": results, "failed": failed, "categories": st.list(), "lists": st.status()}))
 }
 
 pub async fn adblock_lists(State(s): S) -> Response {
@@ -383,12 +524,29 @@ pub async fn adblock_delete(State(s): S, Path(name): Path<String>) -> Response {
     }
 }
 
-/// Settings + every policy as one JSON document.
-pub async fn backup(State(s): S) -> Response {
+#[derive(Deserialize, Default)]
+pub struct BackupQuery {
+    include_secrets: Option<String>,
+}
+
+/// Settings + every policy as one JSON document. Password hashes and the
+/// session key are left out unless `?include_secrets=1`.
+pub async fn backup(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, Query(q): Query<BackupQuery>) -> Response {
+    let with_secrets = q.include_secrets.is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if with_secrets && let Some(r) = secrets_refused(&s, &addr) {
+        return r;
+    }
     let settings = crate::config::load_settings(&s.rt.settings_path).unwrap_or_else(|_| (*s.rt.settings()).clone());
-    let policies = s.rt.policy_store().list().unwrap_or_default();
+    let mut settings = serde_json::to_value(&settings).unwrap_or_default();
+    if !with_secrets && let Value::Object(m) = &mut settings {
+        for f in settingsvc::SECRET_FIELDS {
+            m.remove(*f);
+        }
+    }
+    // What is enforced: a broken file contributes its last good version.
+    let policies: Vec<Policy> = s.rt.policies().iter().map(|p| (**p).clone()).collect();
     let doc = json!({"format": "webfilter-backup", "version": 1, "created": chrono::Utc::now().to_rfc3339(),
-                     "settings": settings, "policies": policies});
+                     "secrets_included": with_secrets, "settings": settings, "policies": policies});
     let mut r = json_response(StatusCode::OK, doc);
     r.headers_mut().insert(
         header::CONTENT_DISPOSITION,
@@ -401,27 +559,46 @@ pub async fn backup(State(s): S) -> Response {
     r
 }
 
+/// A backup without secrets keeps the current password and keys; then the
+/// result is validated.
+fn keep_current_secrets(s: &MgmtServer, st: &mut crate::models::GlobalSettings) -> Result<(), SettingsError> {
+    let cur = crate::config::load_settings(&s.rt.settings_path).unwrap_or_else(|_| (*s.rt.settings()).clone());
+    if st.password_hash.is_empty() {
+        st.password_hash = cur.password_hash;
+    }
+    if st.secret_key.is_empty() {
+        st.secret_key = cur.secret_key;
+    }
+    if st.proxy_auth_password_hash.is_empty() {
+        st.proxy_auth_password_hash = cur.proxy_auth_password_hash;
+    }
+    settingsvc::validate_settings(st)
+}
+
 /// Restore a backup: validated first, then written as full documents.
 pub async fn restore(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, body: Bytes) -> Response {
     #[derive(Deserialize)]
     struct Doc {
         settings: Option<Value>,
-        #[serde(default)]
-        policies: Vec<Value>,
+        /// Present: the backup's policy set replaces the current one.
+        policies: Option<Vec<Value>>,
     }
     let Ok(doc) = serde_json::from_slice::<Doc>(&body) else {
         return json_error(StatusCode::BAD_REQUEST, "invalid backup document");
     };
+    let replace_policies = doc.policies.is_some();
     let mut policies = vec![];
-    for p in doc.policies {
+    for p in doc.policies.unwrap_or_default() {
         match serde_json::from_value::<Policy>(p) {
-            Ok(p) if !p.name.is_empty() => policies.push(p),
-            Ok(_) => return json_error(StatusCode::BAD_REQUEST, "backup contains a policy without a name"),
+            Ok(p) => match p.validate() {
+                Ok(()) => policies.push(p),
+                Err(e) => return json_error(StatusCode::BAD_REQUEST, format!("invalid policy in backup: {e}")),
+            },
             Err(e) => return json_error(StatusCode::BAD_REQUEST, format!("invalid policy in backup: {e}")),
         }
     }
     let settings = match doc.settings.map(serde_json::from_value::<crate::models::GlobalSettings>) {
-        Some(Ok(st)) => match settingsvc::validate_settings(&st) {
+        Some(Ok(mut st)) => match keep_current_secrets(&s, &mut st) {
             Ok(()) => Some(st),
             Err(e) => return json_error(StatusCode::BAD_REQUEST, e.to_string()),
         },
@@ -441,6 +618,20 @@ pub async fn restore(State(s): S, ConnectInfo(addr): ConnectInfo<SocketAddr>, bo
             return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}"));
         }
         audit(&s, "updated", &p.name, "", &addr);
+    }
+    // Restore means "make it like the backup": drop policies it lacks.
+    if replace_policies {
+        let keep: std::collections::HashSet<String> = policies.iter().map(|p| crate::config::safe_name(&p.name)).collect();
+        // Every file, including ones that do not parse (their last good
+        // version would otherwise stay enforced and invisible).
+        for stem in store.file_stems().unwrap_or_default() {
+            if !keep.contains(&stem) {
+                if let Err(e) = store.delete(&stem) {
+                    return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e}"));
+                }
+                audit(&s, "deleted", &stem, "", &addr);
+            }
+        }
     }
     s.rt.reload_policies();
     json_response(StatusCode::OK, json!({"ok": true, "policies": policies.len(), "restart_required": pending}))

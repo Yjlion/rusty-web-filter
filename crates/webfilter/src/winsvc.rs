@@ -21,13 +21,11 @@ pub const DEFAULT_NAME: &str = "WebFilterProxy";
 
 #[derive(Subcommand)]
 pub enum ServiceCmd {
-    /// Register `webfilter run` as an auto-start service.
+    /// Register `webfilter run` as an auto-start service (with the global
+    /// `--settings`, made absolute: services start in System32).
     Install {
         #[arg(long, default_value = DEFAULT_NAME)]
         name: String,
-        /// settings.json (made absolute; services start in System32).
-        #[arg(long, default_value = "config/settings.json")]
-        settings: PathBuf,
     },
     Uninstall {
         #[arg(long, default_value = DEFAULT_NAME)]
@@ -47,13 +45,13 @@ pub enum ServiceCmd {
     },
 }
 
-pub fn command(cmd: ServiceCmd) -> Result<()> {
+pub fn command(cmd: ServiceCmd, settings: &Path) -> Result<()> {
     let mgr = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT | ServiceManagerAccess::CREATE_SERVICE)
         .context("open service manager (run as Administrator)")?;
     match cmd {
-        ServiceCmd::Install { name, settings } => {
+        ServiceCmd::Install { name } => {
             let exe = std::env::current_exe()?;
-            let settings = std::path::absolute(&settings)?;
+            let settings = std::path::absolute(settings)?;
             let info = ServiceInfo {
                 name: OsString::from(&name),
                 display_name: OsString::from("WebFilter Proxy"),

@@ -15,6 +15,9 @@ COPY --from=build /src/target/release/webfilter /usr/local/bin/webfilter
 USER webfilter
 WORKDIR /data
 VOLUME ["/data"]
+# First run only: listen on the container interface. docker-compose.yml
+# publishes the UI on the host's loopback.
+ENV WEBFILTER_MGMT_HOST=0.0.0.0
 EXPOSE 8080 1080 8000
 ENTRYPOINT ["/usr/local/bin/webfilter"]
 CMD ["run", "--settings", "/data/config/settings.json"]

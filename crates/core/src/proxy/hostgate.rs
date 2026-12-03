@@ -11,6 +11,8 @@ pub const DOT_PORT: u16 = 853;
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct HostVerdict {
     pub blocked: bool,
+    /// An allow rule or allowed category matched (later host checks skip).
+    pub allowed: bool,
     pub reason: String,
     pub component: String,
 }
@@ -60,15 +62,23 @@ pub fn host_filter_verdict(cats: Option<&CategoryStore>, policy: Option<&Policy>
     }
     let cfg = &p.url_filter;
     if cfg.allow.iter().any(|pat| is_host_pattern(pat) && host_matches(host, pat)) {
-        return HostVerdict::default();
+        return HostVerdict { allowed: true, ..Default::default() };
     }
     if cfg.block.iter().any(|pat| is_host_pattern(pat) && host_matches(host, pat)) {
-        return HostVerdict { blocked: true, reason: "URL blocked by policy".into(), component: "url_filter".into() };
+        return HostVerdict {
+            blocked: true,
+            reason: "URL blocked by policy".into(),
+            component: "url_filter".into(),
+            ..Default::default()
+        };
     }
-    if let CategoryDecision::Blocked(reason) = category_verdict(cats, host, cfg) {
-        return HostVerdict { blocked: true, reason, component: "url_filter".into() };
+    match category_verdict(cats, host, cfg) {
+        CategoryDecision::Blocked(reason) => {
+            HostVerdict { blocked: true, reason, component: "url_filter".into(), ..Default::default() }
+        }
+        CategoryDecision::Allowed => HostVerdict { allowed: true, ..Default::default() },
+        CategoryDecision::None => HostVerdict::default(),
     }
-    HostVerdict::default()
 }
 
 pub fn connection_url(host: &str, port: u16) -> String {

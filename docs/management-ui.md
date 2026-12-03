@@ -6,7 +6,7 @@ nav_order: 6
 # Management UI
 {: .no_toc }
 
-The UI is served on `mgmt_host:mgmt_port` (default port `8000`), and is
+The UI is served on `mgmt_host:mgmt_port` (default `127.0.0.1:8000`), and is
 embedded in the binary. It works offline, with no CDN. The theme (light,
 dark or automatic), the accent colour and the language are selected from the
 sidebar.
@@ -17,7 +17,10 @@ sidebar.
 ## Dashboard
 
 Shows proxy status, the policy list with each policy's active filters, and
-recent blocks and requests.
+recent blocks and requests. A **Needs attention** box lists problems that
+leave traffic unfiltered or the UI open: a policy file that failed to load,
+an unreachable DNS filter, ad-block lists not yet downloaded or compiling,
+and a management UI reachable from the network without a password.
 
 ![Dashboard]({{ '/screenshots/dashboard.png' | relative_url }})
 
@@ -31,7 +34,8 @@ Lists all policies. Each one can be edited, cloned or deleted.
 
 The policy editor has one card per filter. Use **Scan network** to fill in
 MAC addresses of devices on the LAN, and the ad-block and category sections
-to download lists. See [Policies](policies.html) for what each option does.
+to download lists (**Download category lists** when none are installed, or
+**Download** next to a single category). See [Policies](policies.html) for what each option does.
 
 ![Policy editor]({{ '/screenshots/policy-editor.png' | relative_url }})
 
@@ -66,8 +70,11 @@ hourly timeline, and a per-device breakdown.
 ## Settings
 
 Covers listeners, TUN capture, upstream proxy, the management server and its
-HTTPS, PAC/WPAD, UI and proxy authentication, monitoring, CA import and
-export, and configuration backup and restore. Gateway mode is set in
+HTTPS, PAC/WPAD, UI and proxy authentication, monitoring, ad-block and
+URL category lists, CA import and export, and configuration backup and
+restore. **URL Category Lists** shows every known category with its domain
+count and date, and downloads, refreshes or deletes them one at a time or
+all at once. Gateway mode is set in
 `settings.json` (see [TUN capture & gateway](capture.html)).
 Almost every change applies without a restart (see
 [Configuration](configuration.html)).

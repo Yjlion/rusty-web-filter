@@ -20,6 +20,20 @@ pub fn safe_name(name: &str) -> String {
     name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect()
 }
 
+/// A policy and the file it came from.
+#[derive(Debug, Clone)]
+pub struct LoadedPolicy {
+    pub file: String,
+    pub policy: Policy,
+}
+
+/// A policy file that could not be loaded.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct PolicyLoadError {
+    pub file: String,
+    pub error: String,
+}
+
 /// `policies/*.json`, one file per policy; the file is the source of truth.
 #[derive(Debug, Clone)]
 pub struct PolicyStore {
@@ -35,8 +49,7 @@ impl PolicyStore {
         self.dir.join(format!("{}.json", safe_name(name)))
     }
 
-    /// All policies sorted by filename (the within-tier tie-break order).
-    pub fn list(&self) -> Result<Vec<Policy>> {
+    fn files(&self) -> Result<Vec<PathBuf>> {
         let rd = match std::fs::read_dir(&self.dir) {
             Ok(r) => r,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -49,7 +62,34 @@ impl PolicyStore {
             .filter(|p| p.extension().is_some_and(|x| x == "json"))
             .collect();
         names.sort();
-        names.iter().map(|p| Self::load_file(p)).collect()
+        Ok(names)
+    }
+
+    /// Every policy file, sorted by filename (the within-tier tie-break
+    /// order). A file that cannot be read or parsed is reported in the
+    /// second list instead of failing the whole set: one bad file must never
+    /// switch off every other policy.
+    pub fn load_all(&self) -> Result<(Vec<LoadedPolicy>, Vec<PolicyLoadError>)> {
+        let (mut ok, mut bad) = (vec![], vec![]);
+        for path in self.files()? {
+            let file = path.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+            match Self::load_file(&path) {
+                Ok(policy) => ok.push(LoadedPolicy { file, policy }),
+                // The file name is reported separately: keep only the cause.
+                Err(e) => bad.push(PolicyLoadError { file, error: e.root_cause().to_string() }),
+            }
+        }
+        Ok((ok, bad))
+    }
+
+    /// The policies that load (broken files are skipped; see [`Self::load_all`]).
+    pub fn list(&self) -> Result<Vec<Policy>> {
+        Ok(self.load_all()?.0.into_iter().map(|l| l.policy).collect())
+    }
+
+    /// File stems of every policy file, whether it parses or not.
+    pub fn file_stems(&self) -> Result<Vec<String>> {
+        Ok(self.files()?.iter().filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned())).collect())
     }
 
     fn load_file(path: &Path) -> Result<Policy> {
@@ -124,5 +164,18 @@ mod tests {
         assert!(matches!(s.update("a", &Policy::named("teen")), Err(PolicyStoreError::Exists)));
         s.delete("a").unwrap();
         assert!(matches!(s.delete("a"), Err(PolicyStoreError::NotFound)));
+    }
+
+    #[test]
+    fn broken_file_does_not_hide_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = PolicyStore::new(dir.path());
+        s.create(&Policy::named("kids")).unwrap();
+        std::fs::write(dir.path().join("zzz.json"), "{").unwrap();
+        let (ok, bad) = s.load_all().unwrap();
+        assert_eq!(ok.iter().map(|l| l.policy.name.as_str()).collect::<Vec<_>>(), vec!["kids"]);
+        assert_eq!(bad.len(), 1);
+        assert_eq!(bad[0].file, "zzz.json");
+        assert_eq!(s.list().unwrap().len(), 1);
     }
 }

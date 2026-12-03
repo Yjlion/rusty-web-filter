@@ -113,7 +113,14 @@ host networking; see the comments in the file.
 ## Management password
 
 {: .warning }
-By default the UI has no password and listens on all interfaces, so anyone
-on the network can change policies. Either set a password under
-**Settings → Authentication** (and consider `mgmt_tls`), or set `mgmt_host`
-to `127.0.0.1`.
+By default the UI has no password, so new installs listen on `127.0.0.1`
+only. Before setting `mgmt_host` to `0.0.0.0` to manage the filter from other
+devices, set a password under **Settings → Authentication** (and consider
+`mgmt_tls`); until then anyone on the network can change policies, and the
+dashboard says so. Installs created by earlier versions keep the `0.0.0.0` in their
+`settings.json`.
+
+The CA private key (`certs/ca.key`) lets whoever holds it intercept every
+filtered device. On Unix it is written readable by its owner only. On
+Windows it inherits the folder's permissions, so keep the data folder
+somewhere only administrators can read (not a shared drive).

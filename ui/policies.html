@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="doc.policies">Policies — WebFilter Proxy</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="tailwind.css" />
   <link rel="stylesheet" href="theme.css" />
   <script src="chrome.js"></script>
@@ -76,6 +77,16 @@
           </a>
         </div>
 
+        <div x-show="policyErrors.length" x-cloak role="alert" class="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <div class="text-sm font-semibold text-amber-800" data-i18n="pol.fileErrors">Some policy files could not be loaded</div>
+          <p class="text-xs text-amber-700 mt-1" data-i18n="pol.fileErrorsHelp">Other policies keep working. A file that loaded before keeps its last good version until it is fixed.</p>
+          <ul class="mt-1 list-disc ps-5 text-xs text-amber-800 font-mono space-y-1">
+            <template x-for="e in policyErrors" :key="e.file">
+              <li x-text="e.file + ': ' + e.error"></li>
+            </template>
+          </ul>
+        </div>
+
         <div class="bg-card rounded-xl shadow-sm border border-gray-100">
           <div x-show="policies.length === 0" class="px-6 py-12 text-center text-gray-400 text-sm" data-i18n-html="pol.none">
             No policies yet. <a href="policy-editor.html?action=new" class="text-blue-600 hover:underline">Create your first policy</a>.
@@ -104,6 +115,7 @@
                     </td>
                     <td class="px-6 py-3">
                       <div class="flex flex-wrap gap-1">
+                        <template x-if="policy.load_error"><span class="badge bg-red-100 text-red-700" :title="$t('pol.brokenFileTitle') + ' ' + policy.load_error" x-text="$t('pol.brokenFile')"></span></template>
                         <template x-if="policy.inactive"><span class="badge bg-gray-200 text-gray-600" data-i18n="pol.inactive">Inactive</span></template>
                         <template x-if="policy.schedule && policy.schedule.enabled"><span class="badge bg-indigo-100 text-indigo-700" data-i18n="pol.scheduled">Scheduled</span></template>
                         <template x-if="policy.url_filter.enabled"><span class="badge bg-blue-100 text-blue-700">URL</span></template>
@@ -134,6 +146,7 @@
     function policiesPage() {
       return {
         policies: [],
+        policyErrors: [],
         authEnabled: false,
         async init() {
           await this.refresh();
@@ -142,6 +155,8 @@
         async refresh() {
           try { this.policies = await fetch('/api/policies').then(r => r.json()); }
           catch (e) { console.error(e); }
+          try { this.policyErrors = (await fetch('/api/policy-errors').then(r => r.json())).errors || []; }
+          catch (e) { this.policyErrors = []; }
         },
         async deletePolicy(name) {
           if (!confirm(window.wfT('pol.confirmDelete').replace('{name}', name))) return;

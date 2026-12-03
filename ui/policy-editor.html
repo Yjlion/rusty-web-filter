@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="doc.editor">Policy Editor — WebFilter Proxy</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="tailwind.css" />
   <link rel="stylesheet" href="theme.css" />
   <script src="chrome.js"></script>
@@ -83,14 +84,19 @@
              :class="alertType === 'error' ? 'bg-red-50 text-red-700 border border-red-200' : 'bg-green-50 text-green-700 border border-green-200'"
              x-text="alert"></div>
 
+        <div x-show="loadError" x-cloak role="alert" class="mb-4 px-4 py-3 rounded-lg text-sm bg-amber-50 text-amber-800 border border-amber-200">
+          <span data-i18n="ed.brokenFile">This policy's file no longer loads, so its last good version (shown here) is still being enforced. Saving writes this version back and repairs the file. Error:</span>
+          <span class="font-mono text-xs" x-text="loadError"></span>
+        </div>
+
         <!-- Basic info -->
         <div class="section">
           <div class="px-6 py-4">
             <h2 class="text-sm font-semibold text-gray-900 mb-4" data-i18n="ed.basicInfo">Basic Information</h2>
             <div class="grid grid-cols-1 gap-4">
               <div>
-                <label class="block text-xs font-medium text-gray-700 mb-1" data-i18n="ed.policyName">Policy Name</label>
-                <input x-model="policy.name" type="text" data-i18n-ph="ed.policyNamePh" placeholder="e.g. kids, office, guest"
+                <label for="pe-f1" class="block text-xs font-medium text-gray-700 mb-1" data-i18n="ed.policyName">Policy Name</label>
+                <input id="pe-f1" x-model="policy.name" type="text" data-i18n-ph="ed.policyNamePh" placeholder="e.g. kids, office, guest"
                        class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
               </div>
               <div class="flex items-center gap-3">
@@ -109,7 +115,7 @@
                       <button type="button" @click.stop="removeIp(i)" class="text-gray-400 hover:text-red-500">×</button>
                     </span>
                   </template>
-                  <input x-ref="ipField" x-model="ipInput" @keydown.enter.prevent="addIp()" @keydown.comma.prevent="addIp()"
+                  <input x-ref="ipField" :aria-label="$t('ed.sourceIps', 'Source IPs')" x-model="ipInput" @keydown.enter.prevent="addIp()" @keydown.comma.prevent="addIp()"
                          @blur="addIp()" data-i18n-ph="ed.ipFieldPh" placeholder="192.168.1.0/24, 10.0.0.5, 2001:db8::/32, ::1 — press Enter"
                          class="flex-1 min-w-48 text-sm outline-none bg-transparent" />
                 </div>
@@ -134,7 +140,7 @@
                       <button type="button" @click.stop="removeMac(i)" class="text-gray-400 hover:text-red-500">×</button>
                     </span>
                   </template>
-                  <input x-ref="macField" x-model="macInput" @keydown.enter.prevent="addMac()" @keydown.comma.prevent="addMac()"
+                  <input x-ref="macField" :aria-label="$t('ed.sourceMacs', 'Source MACs')" x-model="macInput" @keydown.enter.prevent="addMac()" @keydown.comma.prevent="addMac()"
                          @blur="addMac()" data-i18n-ph="ed.macFieldPh" placeholder="aa:bb:cc:dd:ee:ff — press Enter"
                          class="flex-1 min-w-48 text-sm outline-none bg-transparent" />
                 </div>
@@ -193,12 +199,12 @@
                   </div>
                   <div class="grid grid-cols-2 gap-3">
                     <div>
-                      <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.scheduleStart">Start</label>
-                      <input type="time" x-model="w.start" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                      <label :for="'pe-start-' + wi" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.scheduleStart">Start</label>
+                      <input :id="'pe-start-' + wi" type="time" x-model="w.start" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
                     </div>
                     <div>
-                      <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.scheduleEnd">End</label>
-                      <input type="time" x-model="w.end" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                      <label :for="'pe-end-' + wi" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.scheduleEnd">End</label>
+                      <input :id="'pe-end-' + wi" type="time" x-model="w.end" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500" />
                     </div>
                   </div>
                 </div>
@@ -224,15 +230,15 @@
           <div x-show="open.url" class="px-6 pb-5 border-t border-gray-100 pt-4">
             <div class="grid grid-cols-2 gap-4">
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.allowList">Allow List</span> <span class="text-gray-400" data-i18n="ed.allowListNote">(checked first, bypasses all other filters)</span></label>
-                <textarea x-model="allowText" @input="policy.url_filter.allow = allowText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f4" class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.allowList">Allow List</span> <span class="text-gray-400" data-i18n="ed.allowListNote">(checked first, bypasses all other filters)</span></label>
+                <textarea id="pe-f4" x-model="allowText" @input="policy.url_filter.allow = allowText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="5" placeholder="allowed.com&#10;*.trusted.org&#10;example.com/safe-path"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domain, *.wildcard, or URL with path (e.g. example.com/path)</p>
               </div>
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.blockList">Block List</label>
-                <textarea x-model="blockText" @input="policy.url_filter.block = blockText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f5" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.blockList">Block List</label>
+                <textarea id="pe-f5" x-model="blockText" @input="policy.url_filter.block = blockText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="5" placeholder="bad-site.com&#10;*.gambling.net&#10;example.com/bad-path"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domain, *.wildcard, or URL with path (e.g. example.com/path)</p>
@@ -251,15 +257,25 @@
               </div>
               <p class="text-xs text-gray-400 mb-2" data-i18n="ed.catActionsHelp">Set each category to Block, Allow or Off. Allow wins over Block when a site is in both (e.g. allow "banking" inside a broader blocked list), and an allowed site also skips the content filters.</p>
               <p x-show="policy.url_filter.mode === 'whitelist'" class="text-xs text-amber-600 mb-2" data-i18n="ed.unlistedBlockWarn">Every site that is not in an allowed category or the Allow List above is blocked.</p>
-              <div x-show="categoryRows().length===0" class="text-xs text-gray-400" data-i18n="ed.noCategories">No categories installed yet. Run <span class="font-mono">scripts/update_categories.sh</span> on the server.</div>
+              <div x-show="categories.length===0" class="flex flex-wrap items-center gap-3 mb-2 text-xs text-gray-500">
+                <span data-i18n="ed.noCategories">No categories installed yet.</span>
+                <button type="button" @click="downloadCategories()" :disabled="catBusy !== ''"
+                        class="px-2 py-1 rounded border border-blue-200 text-blue-700 hover:bg-blue-50 font-medium"
+                        x-text="catBusy === '*' ? $t('ed.catDownloading', 'Downloading... (this can take a minute)') : $t('ed.catDownloadAll', 'Download category lists')"></button>
+              </div>
               <div class="grid grid-cols-2 gap-x-4 gap-y-1">
                 <template x-for="c in categoryRows()" :key="c.name">
                   <div class="flex items-center justify-between gap-2 text-sm text-gray-700">
                     <span class="truncate">
                       <span x-text="c.name" :class="catAction(c.name)==='block' ? 'text-red-700' : (catAction(c.name)==='allow' ? 'text-green-700' : '')"></span>
                       <span class="text-xs text-gray-400" x-text="c.missing ? $t('ed.catNotInstalled', '(not installed)') : '(' + (c.count||0).toLocaleString() + ')'"></span>
+                      <button type="button" x-show="c.missing && c.known" @click="downloadCategory(c.name)" :disabled="catBusy !== ''"
+                              class="text-xs text-blue-600 hover:text-blue-700 font-medium"
+                              :aria-label="$t('set.adblockDownload', 'Download') + ' ' + c.name"
+                              x-text="catBusy === c.name ? $t('set.adblockUpdating', 'Updating...') : $t('set.adblockDownload', 'Download')"></button>
                     </span>
                     <select :value="catAction(c.name)" @change="setCatAction(c.name, $event.target.value)"
+                            :aria-label="$t('ed.categories', 'Categories') + ': ' + c.name"
                             class="border border-gray-200 rounded px-2 py-1 text-xs bg-card">
                       <option value="" x-text="$t('ed.catOff', 'Off')"></option>
                       <option value="block" x-text="$t('ed.catBlock', 'Block')"></option>
@@ -323,8 +339,8 @@
               <p class="text-xs text-gray-400 mt-1" data-i18n="ed.adblockCosmeticHelp">Injects the lists' element-hiding rules as CSS so empty ad slots and banners disappear. Pages with a strict Content-Security-Policy may ignore it.</p>
             </div>
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.adblockAllow">Don't block ads on these sites</label>
-              <textarea x-model="adblockAllowText" @input="policy.adblock.allow = adblockAllowText.split('\n').map(s=>s.trim()).filter(Boolean)"
+              <label for="pe-f7" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.adblockAllow">Don't block ads on these sites</label>
+              <textarea id="pe-f7" x-model="adblockAllowText" @input="policy.adblock.allow = adblockAllowText.split('\n').map(s=>s.trim()).filter(Boolean)"
                         rows="3" placeholder="supported-site.com&#10;*.news.example"
                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
               <p class="text-xs text-gray-400 mt-1" data-i18n="ed.adblockAllowHelp">one per line · applies to everything a listed site's pages load</p>
@@ -347,15 +363,15 @@
           </div>
           <div x-show="open.doh" class="px-6 pb-5 border-t border-gray-100 pt-4 space-y-3">
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.dohServer">DOH Server</label>
-              <select :value="dohSelectValue()" @change="dohSelectChange($event.target.value)"
+              <label for="pe-f8" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.dohServer">DOH Server</label>
+              <select id="pe-f8" :value="dohSelectValue()" @change="dohSelectChange($event.target.value)"
                       class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-card">
                 <template x-for="p in dohPresets" :key="p.url">
                   <option :value="p.url" x-text="p.label"></option>
                 </template>
                 <option value="__custom__" data-i18n="ed.dohCustom">Custom…</option>
               </select>
-              <input x-show="dohSelectValue() === '__custom__'" type="text" x-model="policy.doh.server"
+              <input :aria-label="$t('ed.dohServer', 'DOH Server')" x-show="dohSelectValue() === '__custom__'" type="text" x-model="policy.doh.server"
                      data-i18n-ph="ed.dohServerPh" placeholder="https://your-doh-server/dns-query"
                      class="w-full mt-2 border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
               <p class="text-xs text-gray-400 mt-1" data-i18n="ed.dohHelp">Pick a preset or type any standard DoH endpoint (RFC 8484), e.g. NextDNS <span class="font-mono">https://dns.nextdns.io/&lt;your-id&gt;</span>. A domain is blocked when the resolver returns NXDOMAIN or sinkholes it (0.0.0.0 / ::).</p>
@@ -363,15 +379,15 @@
             </div>
             <div class="grid grid-cols-2 gap-4">
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.excludeSites">Exclude Sites</label>
-                <textarea x-model="dohExcludeText" @input="policy.doh.exclude = dohExcludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f9" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.excludeSites">Exclude Sites</label>
+                <textarea id="pe-f9" x-model="dohExcludeText" @input="policy.doh.exclude = dohExcludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="school.edu&#10;work-intranet.local"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domains only (subdomains included)</p>
               </div>
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.onlyApplyTo">Only Apply To</span> <span class="text-gray-400" data-i18n="ed.leaveBlankAll">(leave blank for all)</span></label>
-                <textarea x-model="dohIncludeText" @input="policy.doh.include_only = dohIncludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f10" class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.onlyApplyTo">Only Apply To</span> <span class="text-gray-400" data-i18n="ed.leaveBlankAll">(leave blank for all)</span></label>
+                <textarea id="pe-f10" x-model="dohIncludeText" @input="policy.doh.include_only = dohIncludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="specific-domain.com"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domains only (subdomains included)</p>
@@ -462,8 +478,8 @@
               </label>
             </div>
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.channels">Channels</span> <span class="text-gray-400" data-i18n="ed.channelsNote">(one per line — channel ID, @handle, or display name)</span></label>
-              <textarea x-model="ytChannelsText" @input="policy.youtube.channels = ytChannelsText.split('\n').map(s=>s.trim()).filter(Boolean)"
+              <label for="pe-f11" class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.channels">Channels</span> <span class="text-gray-400" data-i18n="ed.channelsNote">(one per line — channel ID, @handle, or display name)</span></label>
+              <textarea id="pe-f11" x-model="ytChannelsText" @input="policy.youtube.channels = ytChannelsText.split('\n').map(s=>s.trim()).filter(Boolean)"
                         rows="5" placeholder="UCxxxxxxxxxxxxxxxxxxxxxxxx&#10;@MrBeast&#10;Some Channel Name"
                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
               <p class="text-xs text-gray-400 mt-1" data-i18n="ed.ytHelp">Requires MITM active for youtube.com. Accepts channel IDs (UC…), @handles, or display names (case-insensitive). Name/handle matching depends on what YouTube returns; channel ID is the most reliable. Blocks the video, the watch page, and the channel page.</p>
@@ -500,8 +516,8 @@
           </div>
           <div x-show="open.text" class="px-6 pb-5 border-t border-gray-100 pt-4 space-y-3">
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.textMode">Action</label>
-              <select x-model="policy.text_classifier.mode" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-card">
+              <label for="pe-f12" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.textMode">Action</label>
+              <select id="pe-f12" x-model="policy.text_classifier.mode" class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 bg-card">
                 <option value="block" data-i18n="ed.textModeBlock">Block adult pages</option>
                 <option value="censor" data-i18n="ed.textModeCensor">Censor offensive words (never block)</option>
                 <option value="both" data-i18n="ed.textModeBoth">Block adult pages and censor the rest</option>
@@ -510,24 +526,24 @@
             </div>
             <div x-show="policy.text_classifier.mode !== 'block'" class="grid grid-cols-2 gap-4">
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.censorWords">Extra words to censor</label>
-                <textarea x-model="censorWordsText" @input="policy.text_classifier.censor_words = censorWordsText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f13" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.censorWords">Extra words to censor</label>
+                <textarea id="pe-f13" x-model="censorWordsText" @input="policy.text_classifier.censor_words = censorWordsText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="word&#10;two word phrase"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1" data-i18n="ed.censorWordsHelp">one per line · whole words, any language</p>
               </div>
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.censorLangs">Languages</label>
-                <input type="text" x-model="censorLangsText" placeholder="auto"
+                <label for="pe-f14" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.censorLangs">Languages</label>
+                <input id="pe-f14" type="text" x-model="censorLangsText" placeholder="auto"
                        class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 <p class="text-xs text-gray-400 mt-1" data-i18n="ed.censorLangsHelp">Blank = automatic (the page's language, else English). Or list codes, e.g. en, de, es. Non-Latin scripts are always checked.</p>
               </div>
             </div>
             <div x-show="policy.text_classifier.mode !== 'censor'">
-              <label class="text-xs font-medium text-gray-700 block mb-1">
+              <label for="pe-th-text" class="text-xs font-medium text-gray-700 block mb-1">
                 <span data-i18n="ed.threshold">Threshold:</span> <span class="font-mono" x-text="policy.text_classifier.threshold"></span>
               </label>
-              <input type="range" min="0.5" max="1" step="0.05" x-model.number="policy.text_classifier.threshold"
+              <input id="pe-th-text" type="range" min="0.5" max="1" step="0.05" x-model.number="policy.text_classifier.threshold"
                      class="w-full accent-blue-600" />
               <div class="flex justify-between text-xs text-gray-400 mt-1">
                 <span data-i18n="ed.moreSensitive">More sensitive (0.5)</span><span data-i18n="ed.morePrecise">More precise (1.0)</span>
@@ -535,15 +551,15 @@
             </div>
             <div class="grid grid-cols-2 gap-4">
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.excludeSites">Exclude Sites</label>
-                <textarea x-model="textExcludeText" @input="policy.text_classifier.exclude = textExcludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f15" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.excludeSites">Exclude Sites</label>
+                <textarea id="pe-f15" x-model="textExcludeText" @input="policy.text_classifier.exclude = textExcludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="medical-site.com&#10;biology-class.edu"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domain, *.wildcard, or URL with path</p>
               </div>
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.onlyApplyTo">Only Apply To</span> <span class="text-gray-400" data-i18n="ed.leaveBlankAll">(leave blank for all)</span></label>
-                <textarea x-model="textIncludeText" @input="policy.text_classifier.include_only = textIncludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f16" class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.onlyApplyTo">Only Apply To</span> <span class="text-gray-400" data-i18n="ed.leaveBlankAll">(leave blank for all)</span></label>
+                <textarea id="pe-f16" x-model="textIncludeText" @input="policy.text_classifier.include_only = textIncludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="specific-site.com&#10;another-site.net"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domain, *.wildcard, or URL with path</p>
@@ -580,10 +596,10 @@
               </label>
             </div>
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1">
+              <label for="pe-th-img" class="text-xs font-medium text-gray-700 block mb-1">
                 <span data-i18n="ed.detThreshold">Detection Threshold:</span> <span class="font-mono" x-text="policy.image_classifier.threshold"></span>
               </label>
-              <input type="range" min="0.15" max="0.9" step="0.05" x-model.number="policy.image_classifier.threshold"
+              <input id="pe-th-img" type="range" min="0.15" max="0.9" step="0.05" x-model.number="policy.image_classifier.threshold"
                      class="w-full accent-blue-600" />
               <div class="flex justify-between text-xs text-gray-400 mt-1">
                 <span data-i18n="ed.catchMore">Catch more (0.15)</span><span data-i18n="ed.fewerFp">Fewer false positives (0.9)</span>
@@ -591,24 +607,24 @@
               <p class="text-xs text-gray-400 mt-1" data-i18n="ed.imgRecommend">~0.4 recommended. Thumbnails often score low; higher values miss them.</p>
             </div>
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1">
+              <label for="pe-min-dim" class="text-xs font-medium text-gray-700 block mb-1">
                 <span data-i18n="ed.minDimension">Minimum image size (px):</span> <span class="font-mono" x-text="policy.image_classifier.min_dimension"></span>
               </label>
-              <input type="number" min="0" max="512" step="1" x-model.number="policy.image_classifier.min_dimension"
+              <input id="pe-min-dim" type="number" min="0" max="512" step="1" x-model.number="policy.image_classifier.min_dimension"
                      class="w-32 border border-gray-300 rounded px-2 py-1 text-sm" />
               <p class="text-xs text-gray-400 mt-1" data-i18n="ed.minDimHelp">Skip images whose largest side is under this many pixels (favicons, icons). Lower it to catch small thumbnails like Google image search (~100). 0 = classify everything.</p>
             </div>
             <div class="grid grid-cols-2 gap-4">
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.excludeSites">Exclude Sites</label>
-                <textarea x-model="imgExcludeText" @input="policy.image_classifier.exclude = imgExcludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f17" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.excludeSites">Exclude Sites</label>
+                <textarea id="pe-f17" x-model="imgExcludeText" @input="policy.image_classifier.exclude = imgExcludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="art-museum.org&#10;medical.edu"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domain, *.wildcard, or URL with path</p>
               </div>
               <div>
-                <label class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.onlyApplyTo">Only Apply To</span> <span class="text-gray-400" data-i18n="ed.leaveBlankAll">(leave blank for all)</span></label>
-                <textarea x-model="imgIncludeText" @input="policy.image_classifier.include_only = imgIncludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f18" class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.onlyApplyTo">Only Apply To</span> <span class="text-gray-400" data-i18n="ed.leaveBlankAll">(leave blank for all)</span></label>
+                <textarea id="pe-f18" x-model="imgIncludeText" @input="policy.image_classifier.include_only = imgIncludeText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="specific-site.com&#10;another-site.net"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
                 <p class="text-xs text-gray-400 mt-1">one per line · domain, *.wildcard, or URL with path</p>
@@ -642,8 +658,8 @@
               </label>
             </div>
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.sites">Sites</span> <span class="text-gray-400" data-i18n="ed.onePerLine">(one per line)</span></label>
-              <textarea x-model="mitmSitesText" @input="policy.mitm.sites = mitmSitesText.split('\n').map(s=>s.trim()).filter(Boolean)"
+              <label for="pe-f19" class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.sites">Sites</span> <span class="text-gray-400" data-i18n="ed.onePerLine">(one per line)</span></label>
+              <textarea id="pe-f19" x-model="mitmSitesText" @input="policy.mitm.sites = mitmSitesText.split('\n').map(s=>s.trim()).filter(Boolean)"
                         rows="4" placeholder="mybank.com&#10;health-portal.com"
                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
               <p class="text-xs text-gray-400 mt-1">one per line · domains only (subdomains included)</p>
@@ -669,8 +685,8 @@
                 </label>
               </div>
               <div x-show="policy.mitm.ua_mode !== 'off'">
-                <label class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.userAgents">User-Agents</span> <span class="text-gray-400" data-i18n="ed.onePerLine">(one per line)</span></label>
-                <textarea x-model="mitmUserAgentsText" @input="policy.mitm.user_agents = mitmUserAgentsText.split('\n').map(s=>s.trim()).filter(Boolean)"
+                <label for="pe-f20" class="text-xs font-medium text-gray-700 block mb-1"><span data-i18n="ed.userAgents">User-Agents</span> <span class="text-gray-400" data-i18n="ed.onePerLine">(one per line)</span></label>
+                <textarea id="pe-f20" x-model="mitmUserAgentsText" @input="policy.mitm.user_agents = mitmUserAgentsText.split('\n').map(s=>s.trim()).filter(Boolean)"
                           rows="3" placeholder="Spotify&#10;Roku&#10;CFNetwork"
                           class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
               </div>
@@ -691,8 +707,8 @@
             <svg class="w-4 h-4 text-gray-400 transition-transform" :class="open.bp ? 'rotate-180' : ''" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
           </div>
           <div x-show="open.bp" class="px-6 pb-5 border-t border-gray-100 pt-4">
-            <label class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.customMessage">Custom Message</label>
-            <textarea x-model="policy.block_page.message" rows="3"
+            <label for="pe-f21" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.customMessage">Custom Message</label>
+            <textarea id="pe-f21" x-model="policy.block_page.message" rows="3"
                       data-i18n-ph="ed.customMessagePh" placeholder="This content has been blocked by your network policy."
                       class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"></textarea>
           </div>
@@ -766,12 +782,15 @@
         editName,
         policy: defaultPolicy(),
         categories: [],
+        availableCategories: [],
+        catBusy: '',
         adblockLists: [],
         adblockBusy: '',
         adblockAllowText: '',
         censorWordsText: '',
         censorLangsText: '',
         alert: '',
+        loadError: '',
         alertType: 'success',
         ipInput: '',
         ipError: '',
@@ -878,16 +897,19 @@
         },
 
         async init() {
-          try {
-            const r = await fetch('/api/categories');
-            if (r.ok) this.categories = (await r.json()).categories || [];
-          } catch (e) {}
+          await this.loadCategories();
           await this.loadAdblockLists();
           if (!isNew && editName) {
             try {
               const res = await fetch(`/api/policies/${encodeURIComponent(editName)}`);
+              if (!res.ok && res.status !== 404) {
+                const body = await res.json().catch(() => ({}));
+                this.loadError = body.detail || res.statusText;
+              }
               if (res.ok) {
                 this.policy = await res.json();
+                this.loadError = this.policy.load_error || '';
+                delete this.policy.load_error;
                 // Backfill fields that older policy files may lack.
                 this.policy.source_macs = this.policy.source_macs || [];
                 this.policy.schedule = this.policy.schedule || { enabled: false, active_windows: [] };
@@ -950,11 +972,38 @@
         categoryRows() {
           const rows = this.categories.map(c => ({ name: c.name, count: c.count }));
           const have = new Set(rows.map(r => r.name));
-          for (const name of Object.keys(this.policy.url_filter.category_actions || {})) {
-            if (!have.has(name)) rows.push({ name, missing: true });
+          const extra = new Set([...Object.keys(this.policy.url_filter.category_actions || {}), ...this.availableCategories]);
+          for (const name of [...extra].sort()) {
+            if (!have.has(name)) rows.push({ name, missing: true, known: this.availableCategories.includes(name) });
           }
           return rows;
         },
+        async loadCategories() {
+          try {
+            const r = await fetch('/api/categories');
+            if (r.ok) {
+              const d = await r.json();
+              this.categories = d.categories || [];
+              this.availableCategories = d.available || [];
+            }
+          } catch (e) {}
+        },
+        async categoryCall(url, busy) {
+          this.catBusy = busy;
+          try {
+            const r = await fetch(url, { method: 'POST' });
+            const body = await r.json().catch(() => ({}));
+            if (!r.ok || body.failed) {
+              this.showAlert(body.detail || window.wfT('set.categoryFailed'), 'error');
+            }
+          } catch (e) {
+            this.showAlert(window.wfT('ed.netErr') + e.message, 'error');
+          }
+          this.catBusy = '';
+          await this.loadCategories();
+        },
+        downloadCategory(name) { return this.categoryCall(`/api/categories/${encodeURIComponent(name)}/update`, name); },
+        downloadCategories() { return this.categoryCall('/api/categories/update?all=1', '*'); },
         catAction(name) {
           return (this.policy.url_filter.category_actions || {})[name] || '';
         },

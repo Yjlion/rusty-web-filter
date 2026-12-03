@@ -23,7 +23,6 @@ flate2 = "1.1.11"
 futures-util = "0.3.34"
 hex = "0.4.3"
 hickory-resolver = { version = "0.26.4", features = ["tokio", "system-config"] }
-hmac = "0.13.0"
 http = "1.6.0"
 http-body = "1.1.0"
 http-body-util = "0.1.5"

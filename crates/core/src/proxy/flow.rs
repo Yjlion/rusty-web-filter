@@ -118,9 +118,9 @@ impl Flow {
         }
     }
 
-    /// Lowercase host (no port, no brackets).
+    /// Lowercase host (no port, no brackets, no trailing root dot).
     pub fn host(&self) -> String {
-        self.url.host_str().unwrap_or("").trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase()
+        crate::proxy::matching::normalize_host(self.url.host_str().unwrap_or(""))
     }
 
     pub fn path(&self) -> &str {

@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{MgmtServer, json_error, json_response};
-use crate::addons::text::{keyword_score, strip_html};
+use crate::addons::text::{classify, strip_html};
 use crate::classify::image::{Scores, score_detailed};
 use crate::classify::textbayes::Model;
 use crate::models::{MitmMode, Policy};
@@ -88,14 +88,9 @@ pub async fn scan(body: Bytes) -> Response {
         return json_response(StatusCode::OK, json!({"type": "other", "url": target.as_str(), "content_type": ct}));
     }
     let html = String::from_utf8_lossy(&body).into_owned();
-    let text = strip_html(&html);
-    let keyword = keyword_score(&text);
-    let mut nsfw = keyword >= 1.0;
-    let mut ml: Value = Value::Null;
-    if !nsfw && let Some(p) = Model::embedded().score(&text) {
-        ml = json!(p);
-        nsfw = p >= tt;
-    }
+    // The same decision the filter makes (short pages are not scored).
+    let v = classify(&strip_html(&html), tt);
+    let (nsfw, keyword, ml) = (v.block, v.keyword, json!(v.ml));
     let mut seen = std::collections::HashSet::new();
     let targets: Vec<url::Url> = IMG_SRC
         .captures_iter(&html)
@@ -256,8 +251,8 @@ fn simulate_url(s: &MgmtServer, p: &Policy, raw: &str) -> (Vec<Value>, &'static 
         Ok(_) => return (vec![decision("input", "invalid", "missing host")], "invalid"),
         Err(e) => return (vec![decision("input", "invalid", &e.to_string())], "invalid"),
     };
-    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
-    let url = parsed.to_string();
+    let host = crate::proxy::matching::normalize_host(parsed.host_str().unwrap_or(""));
+    let url = crate::proxy::matching::canonical_url(&parsed);
     if p.mitm.mode == MitmMode::Include && !p.mitm.sites.iter().any(|pat| url_matches(&host, &url, pat)) {
         return (
             vec![decision(
@@ -329,14 +324,16 @@ pub async fn policy_simulate(State(s): S, body: Bytes) -> Response {
     if ip.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "client_ip is required");
     }
-    let policies = match s.rt.policy_store().list() {
-        Ok(p) => p,
-        Err(e) => return json_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")),
-    };
+    // The enforced set (not the disk): a broken file keeps its last good
+    // version in force, and the simulator must say so.
+    let entries = s.rt.policy_entries();
+    let policies: Vec<crate::models::Policy> = entries.iter().map(|e| (*e.policy).clone()).collect();
     let now = chrono::Local::now();
     let mac_override = crate::macutil::normalize(&p.client_mac);
     let lookup = move |ip: &str| mac_override.clone().unwrap_or_else(|| crate::neighbors::lookup(ip));
-    let m = tokio::task::block_in_place(|| crate::state::match_policy(&policies, &ip, now.naive_local(), Some(&lookup)));
+    let m = tokio::task::block_in_place(|| {
+        crate::state::match_policy(&policies, &ip, now.naive_local(), Some(&lookup), s.rt.settings().default_policy.as_deref())
+    });
     let note = if m.inactive_policies.is_empty() {
         "all matching policies with schedules are active or unscheduled"
     } else {
@@ -349,6 +346,9 @@ pub async fn policy_simulate(State(s): S, body: Bytes) -> Response {
     };
     let policy = &policies[idx];
     r["policy"] = json!(policy.name);
+    if let Some(err) = &entries[idx].load_error {
+        r["policy_load_error"] = json!(err);
+    }
     let (decisions, action) = simulate_url(&s, policy, p.url.trim());
     r["action"] = json!(action);
     r["decisions"] = json!(decisions);

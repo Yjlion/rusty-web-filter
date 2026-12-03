@@ -14,38 +14,40 @@ use webfilter_core::app::{Instance, Roles};
 #[derive(Parser)]
 #[command(name = "webfilter", version, about = "Policy-based, TLS-intercepting web filter with a browser management UI")]
 struct Cli {
+    #[command(flatten)]
+    cfg: ConfigArgs,
     #[command(subcommand)]
     cmd: Cmd,
 }
 
 #[derive(Args, Clone)]
 struct ConfigArgs {
-    /// Path to settings.json.
-    #[arg(long, default_value = "config/settings.json", env = "WEBFILTER_SETTINGS")]
+    /// Path to settings.json (accepted before or after the command).
+    #[arg(long, global = true, default_value = "config/settings.json", env = "WEBFILTER_SETTINGS")]
     settings: PathBuf,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
     /// Run the proxy engine and the management server in one process.
-    Run(ConfigArgs),
+    Run,
     /// Run only the filtering proxy engine.
-    Proxy(ConfigArgs),
+    Proxy,
     /// Run only the management server (API + web UI).
-    Mgmt(ConfigArgs),
+    Mgmt,
     /// System-tray controller (self-hosts the server if none is running).
-    Tray(ConfigArgs),
-    /// Manage URL-category blocklists.
+    Tray,
+    /// URL-category domain lists.
     Categories {
         #[command(subcommand)]
         cmd: CategoriesCmd,
     },
-    /// Manage ad/tracker filter lists.
+    /// Ad/tracker filter lists.
     Adblock {
         #[command(subcommand)]
         cmd: AdblockCmd,
     },
-    /// Refresh the MAC-vendor (OUI) table override.
+    /// MAC-vendor (OUI) table override.
     Oui {
         #[command(subcommand)]
         cmd: OuiCmd,
@@ -76,53 +78,76 @@ enum Cmd {
     Version,
 }
 
+// `categories`, `adblock` and `oui` share one shape:
+//   list | update [NAME...] | delete NAME...
+
 #[derive(Subcommand)]
 enum CategoriesCmd {
-    /// Download/refresh category lists (default: the installed ones, or all known on first run).
+    /// Show known and installed categories.
+    #[command(alias = "status")]
+    List,
+    /// Download or refresh lists (default: installed ones and those policies use; on first use, all known).
     Update {
-        #[command(flatten)]
-        cfg: ConfigArgs,
-        /// Comma-separated categories to fetch (default: installed, else all known).
-        #[arg(long, default_value = "")]
-        keep: String,
-        /// Base URL serving `<name>/domains.txt`.
-        #[arg(long, default_value = webfilter_core::categories::DEFAULT_LIST_BASE_URL)]
-        url: String,
+        /// Categories to fetch.
+        names: Vec<String>,
+        /// Deprecated: comma-separated names (use positional names).
+        #[arg(long, hide = true, value_delimiter = ',')]
+        keep: Vec<String>,
+        /// Base URL serving `<name>/domains.txt` (default: the source recorded at the last download).
+        #[arg(long)]
+        url: Option<String>,
     },
-    /// List installed categories.
-    List(ConfigArgs),
+    /// Remove downloaded categories.
+    Delete {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
 enum AdblockCmd {
-    /// Download lists (default: every list a policy uses).
+    /// Show available and downloaded lists.
+    #[command(alias = "status")]
+    List,
+    /// Download or refresh lists (default: those policies use, else the downloaded ones).
     Update {
-        #[command(flatten)]
-        cfg: ConfigArgs,
-        lists: Vec<String>,
+        /// Lists to fetch.
+        names: Vec<String>,
     },
-    /// Show list status.
-    Status(ConfigArgs),
+    /// Remove downloaded lists.
+    Delete {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
 enum OuiCmd {
-    /// Download Wireshark's manuf table into the override file.
-    Update(ConfigArgs),
+    /// Show the override table and the built-in one.
+    #[command(alias = "status")]
+    List,
+    /// Download Wireshark's manuf table as the override.
+    Update {
+        /// Source URL (default: Wireshark's automated `manuf`).
+        #[arg(long)]
+        url: Option<String>,
+    },
+    /// Remove the override (use the built-in table).
+    Delete,
 }
 
 #[derive(Subcommand)]
 enum CaptureCmd {
     /// Show capture status.
-    Status(ConfigArgs),
+    Status,
     /// Remove routes/rules/tables a previous run left behind.
-    Cleanup(ConfigArgs),
+    Cleanup,
 }
 
 #[derive(Subcommand)]
 enum ConfigCmd {
     /// Validate settings.json and every policy file.
-    Validate(ConfigArgs),
+    Validate,
 }
 
 fn init_logging() {
@@ -164,25 +189,26 @@ fn main() -> Result<()> {
     init_logging();
     let _ = webfilter_core::certs::crypto_provider();
     let cli = Cli::parse();
+    let settings = cli.cfg.settings;
     match cli.cmd {
-        Cmd::Run(c) => {
+        Cmd::Run => {
             #[cfg(windows)]
-            if let Some(r) = winsvc::run_if_service(&c.settings) {
+            if let Some(r) = winsvc::run_if_service(&settings) {
                 return r;
             }
-            runtime().block_on(serve(&c.settings, Roles { proxy: true, mgmt: true }, std::future::pending()))
+            runtime().block_on(serve(&settings, Roles { proxy: true, mgmt: true }, std::future::pending()))
         }
-        Cmd::Proxy(c) => runtime().block_on(serve(&c.settings, Roles { proxy: true, mgmt: false }, std::future::pending())),
-        Cmd::Mgmt(c) => runtime().block_on(serve(&c.settings, Roles { proxy: false, mgmt: true }, std::future::pending())),
-        Cmd::Tray(c) => tray::run(&c.settings),
-        Cmd::Categories { cmd } => runtime().block_on(categories(cmd)),
-        Cmd::Adblock { cmd } => runtime().block_on(adblock(cmd)),
-        Cmd::Oui { cmd: OuiCmd::Update(c) } => runtime().block_on(oui_update(&c.settings)),
-        Cmd::Tun { cmd } => capture_cmd(cmd, true),
-        Cmd::Gateway { cmd } => capture_cmd(cmd, false),
-        Cmd::Config { cmd: ConfigCmd::Validate(c) } => validate(&c.settings),
+        Cmd::Proxy => runtime().block_on(serve(&settings, Roles { proxy: true, mgmt: false }, std::future::pending())),
+        Cmd::Mgmt => runtime().block_on(serve(&settings, Roles { proxy: false, mgmt: true }, std::future::pending())),
+        Cmd::Tray => tray::run(&settings),
+        Cmd::Categories { cmd } => runtime().block_on(categories(&settings, cmd)),
+        Cmd::Adblock { cmd } => runtime().block_on(adblock(&settings, cmd)),
+        Cmd::Oui { cmd } => runtime().block_on(oui(&settings, cmd)),
+        Cmd::Tun { cmd } => capture_cmd(&settings, cmd, true),
+        Cmd::Gateway { cmd } => capture_cmd(&settings, cmd, false),
+        Cmd::Config { cmd: ConfigCmd::Validate } => validate(&settings),
         #[cfg(windows)]
-        Cmd::Service { cmd } => winsvc::command(cmd),
+        Cmd::Service { cmd } => winsvc::command(cmd, &settings),
         Cmd::Version => {
             println!("webfilter {}", env!("CARGO_PKG_VERSION"));
             Ok(())
@@ -194,128 +220,201 @@ fn load(settings: &Path) -> Result<webfilter_core::models::GlobalSettings> {
     webfilter_core::config::load_settings(settings)
 }
 
-async fn categories(cmd: CategoriesCmd) -> Result<()> {
-    match cmd {
-        CategoriesCmd::Update { cfg, keep, url } => {
-            let s = load(&cfg.settings)?;
-            let store = webfilter_core::categories::CategoryStore::new(&s.categories_dir);
-            let mut names: Vec<String> = keep.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
-            if names.is_empty() {
-                names = store.list().into_iter().map(|m| m.name).collect();
-            }
-            if names.is_empty() {
-                names = webfilter_core::categories::KNOWN_REMOTE_CATEGORIES.iter().map(|s| s.to_string()).collect();
-            }
-            let mut failed = 0;
-            for n in names {
-                match store.download(&n, Some(&url)).await {
-                    Ok(m) => println!("{:<12} {:>9} domains", m.name, m.count),
-                    Err(e) => {
-                        failed += 1;
-                        eprintln!("{n}: {e}");
-                    }
-                }
-            }
-            if failed > 0 {
-                bail!("{failed} categories failed");
-            }
-            Ok(())
-        }
-        CategoriesCmd::List(cfg) => {
-            let s = load(&cfg.settings)?;
-            for m in webfilter_core::categories::CategoryStore::new(&s.categories_dir).list() {
-                println!("{:<12} {:>9} domains  {}", m.name, m.count, m.updated);
-            }
-            Ok(())
-        }
+/// One row of `list` output, the same for every list kind.
+struct Row {
+    name: String,
+    installed: bool,
+    count: i64,
+    unit: &'static str,
+    updated: String,
+    note: String,
+}
+
+fn print_rows(rows: &[Row]) {
+    let w = rows.iter().map(|r| r.name.len()).max().unwrap_or(4).max(4);
+    println!("{:<w$}  {:<13}  {:>9}  {:<7}  UPDATED", "NAME", "STATE", "COUNT", "");
+    for r in rows {
+        let state = if r.installed { "installed" } else { "not installed" };
+        let count = if r.installed { r.count.to_string() } else { "-".into() };
+        let unit = if r.installed { r.unit } else { "" };
+        let updated = if r.updated.is_empty() { "-" } else { &r.updated };
+        let note = if r.note.is_empty() { String::new() } else { format!("  {}", r.note) };
+        println!("{:<w$}  {state:<13}  {count:>9}  {unit:<7}  {updated}{note}", r.name);
     }
 }
 
-async fn adblock(cmd: AdblockCmd) -> Result<()> {
-    match cmd {
-        AdblockCmd::Update { cfg, mut lists } => {
-            let s = load(&cfg.settings)?;
-            let store = webfilter_core::adblock::AdblockStore::new(&s.adblock);
-            if lists.is_empty() {
-                let policies = webfilter_core::config::PolicyStore::new(&s.policies_dir).list()?;
-                for p in policies.iter().filter(|p| p.adblock.enabled && !p.inactive) {
-                    let l = if p.adblock.lists.is_empty() {
-                        webfilter_core::adblock::DEFAULT_LISTS.iter().map(|s| s.to_string()).collect()
-                    } else {
-                        p.adblock.lists.clone()
-                    };
-                    lists.extend(l);
-                }
-                lists.sort();
-                lists.dedup();
+/// Run `f` for each name, printing one line per result; fails if any did.
+async fn for_each<T, F, Fut>(what: &str, names: Vec<String>, mut f: F) -> Result<()>
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<T, String>>,
+    T: std::fmt::Display,
+{
+    if names.is_empty() {
+        println!("nothing to do");
+        return Ok(());
+    }
+    let mut failed = 0;
+    for n in names {
+        match f(n.clone()).await {
+            Ok(m) => println!("{n:<18} {m}"),
+            Err(e) => {
+                failed += 1;
+                eprintln!("{n:<18} error: {e}");
             }
-            if lists.is_empty() {
-                println!("no policy uses adblock; name lists to download explicitly");
-            }
-            let mut failed = 0;
-            for l in lists {
-                match store.download(&l).await {
-                    Ok(m) => println!("{:<18} {:>7} rules", m.source.name, m.rules),
-                    Err(e) => {
-                        failed += 1;
-                        eprintln!("{l}: {e}");
-                    }
-                }
-            }
-            if failed > 0 {
-                bail!("{failed} lists failed");
-            }
-            Ok(())
-        }
-        AdblockCmd::Status(cfg) => {
-            let s = load(&cfg.settings)?;
-            for m in webfilter_core::adblock::AdblockStore::new(&s.adblock).status() {
-                println!(
-                    "{:<18} {:<10} {:>7} rules  {}{}",
-                    m.source.name,
-                    if m.installed { "installed" } else { "-" },
-                    m.rules,
-                    m.updated,
-                    if m.error.is_empty() { String::new() } else { format!("  error: {}", m.error) }
-                );
-            }
-            Ok(())
         }
     }
-}
-
-async fn oui_update(settings: &Path) -> Result<()> {
-    let s = load(settings)?;
-    let path = if s.oui_path.is_empty() {
-        PathBuf::from(webfilter_core::neighbors::DEFAULT_OUI_PATH)
-    } else {
-        PathBuf::from(&s.oui_path)
-    };
-    let (status, _, body) = webfilter_core::proxy::upstream::fetch(
-        http::Method::GET,
-        "https://www.wireshark.org/download/automated/data/manuf",
-        &[],
-        bytes::Bytes::new(),
-        std::time::Duration::from_secs(120),
-        32 << 20,
-    )
-    .await?;
-    if !status.is_success() {
-        bail!("download failed: HTTP {status}");
+    if failed > 0 {
+        bail!("{failed} {what} failed");
     }
-    let tsv = webfilter_core::neighbors::wireshark_manuf_to_tsv(&String::from_utf8_lossy(&body));
-    if tsv.lines().count() < 1000 {
-        bail!("downloaded table looks wrong ({} entries)", tsv.lines().count());
-    }
-    webfilter_core::config::atomic_write(&path, tsv.as_bytes()).with_context(|| format!("write {}", path.display()))?;
-    println!("wrote {} ({} vendors)", path.display(), tsv.lines().count());
     Ok(())
 }
 
-fn capture_cmd(cmd: CaptureCmd, tun: bool) -> Result<()> {
+fn policies(s: &webfilter_core::models::GlobalSettings) -> Vec<webfilter_core::models::Policy> {
+    webfilter_core::config::PolicyStore::new(&s.policies_dir).list().unwrap_or_default()
+}
+
+async fn categories(settings: &Path, cmd: CategoriesCmd) -> Result<()> {
+    let s = load(settings)?;
+    let store = webfilter_core::categories::CategoryStore::new(&s.categories_dir);
     match cmd {
-        CaptureCmd::Status(c) => {
-            let s = load(&c.settings)?;
+        CategoriesCmd::List => {
+            let rows: Vec<Row> = store
+                .status()
+                .into_iter()
+                .map(|c| Row {
+                    note: if c.known { String::new() } else { "(local)".into() },
+                    name: c.name,
+                    installed: c.installed,
+                    count: c.count,
+                    unit: "domains",
+                    updated: c.updated,
+                })
+                .collect();
+            print_rows(&rows);
+            let src = store.source();
+            println!(
+                "\nsource: {}",
+                if src.is_empty() { webfilter_core::categories::DEFAULT_LIST_BASE_URL.to_string() } else { src }
+            );
+            Ok(())
+        }
+        CategoriesCmd::Update { mut names, keep, url } => {
+            names.extend(keep.into_iter().map(|k| k.trim().to_string()).filter(|k| !k.is_empty()));
+            if names.is_empty() {
+                names = store.default_update_names(&webfilter_core::state::categories_referenced(&policies(&s)));
+            }
+            let store = &store;
+            let url = url.as_deref();
+            for_each(
+                "categories",
+                names,
+                |n| async move { store.download(&n, url).await.map(|m| format!("{:>9} domains", m.count)) },
+            )
+            .await
+        }
+        CategoriesCmd::Delete { names } => {
+            for_each("categories", names, |n| {
+                let r = store.delete(&n).map(|()| "deleted");
+                async move { r }
+            })
+            .await
+        }
+    }
+}
+
+async fn adblock(settings: &Path, cmd: AdblockCmd) -> Result<()> {
+    let s = load(settings)?;
+    let store = webfilter_core::adblock::AdblockStore::new(&s.adblock);
+    match cmd {
+        AdblockCmd::List => {
+            let in_use = webfilter_core::state::adblock_lists_referenced(&policies(&s));
+            let rows: Vec<Row> = store
+                .status()
+                .into_iter()
+                .map(|m| Row {
+                    note: [
+                        if in_use.contains(&m.source.name) { "used by a policy".to_string() } else { String::new() },
+                        if m.error.is_empty() { String::new() } else { format!("last update failed: {}", m.error) },
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                    name: m.source.name,
+                    installed: m.installed,
+                    count: m.rules,
+                    unit: "rules",
+                    updated: m.updated,
+                })
+                .collect();
+            print_rows(&rows);
+            Ok(())
+        }
+        AdblockCmd::Update { mut names } => {
+            if names.is_empty() {
+                names = webfilter_core::state::adblock_lists_referenced(&policies(&s));
+            }
+            if names.is_empty() {
+                names = store.status().into_iter().filter(|m| m.installed).map(|m| m.source.name).collect();
+            }
+            let store = &store;
+            for_each("lists", names, |n| async move { store.download(&n).await.map(|m| format!("{:>9} rules", m.rules)) }).await
+        }
+        AdblockCmd::Delete { names } => {
+            for_each("lists", names, |n| {
+                let r = store.delete(&n).map(|()| "deleted");
+                async move { r }
+            })
+            .await
+        }
+    }
+}
+
+async fn oui(settings: &Path, cmd: OuiCmd) -> Result<()> {
+    use webfilter_core::neighbors;
+    let s = load(settings)?;
+    let path = neighbors::oui_path(&s.oui_path);
+    match cmd {
+        OuiCmd::List => {
+            let st = neighbors::oui_status(&path);
+            print_rows(&[
+                Row {
+                    name: "override".into(),
+                    installed: st.installed,
+                    count: st.vendors as i64,
+                    unit: "vendors",
+                    updated: st.updated,
+                    note: path.display().to_string(),
+                },
+                Row {
+                    name: "built-in".into(),
+                    installed: true,
+                    count: st.builtin_vendors as i64,
+                    unit: "vendors",
+                    updated: String::new(),
+                    note: if st.installed { "fallback".into() } else { "in use".into() },
+                },
+            ]);
+            Ok(())
+        }
+        OuiCmd::Update { url } => {
+            let st = neighbors::download_oui(&path, url.as_deref()).await.map_err(anyhow::Error::msg)?;
+            println!("{:<18} {:>9} vendors  {}", "override", st.vendors, st.path.display());
+            Ok(())
+        }
+        OuiCmd::Delete => {
+            neighbors::delete_oui(&path).map_err(anyhow::Error::msg)?;
+            println!("{:<18} deleted (using the built-in table)", "override");
+            Ok(())
+        }
+    }
+}
+
+fn capture_cmd(settings: &Path, cmd: CaptureCmd, tun: bool) -> Result<()> {
+    match cmd {
+        CaptureCmd::Status => {
+            let s = load(settings)?;
             let (ok, detail) = webfilter_core::capture::privilege::has_net_admin();
             if tun {
                 println!(
@@ -341,8 +440,8 @@ fn capture_cmd(cmd: CaptureCmd, tun: bool) -> Result<()> {
             }
             Ok(())
         }
-        CaptureCmd::Cleanup(c) => {
-            let s = load(&c.settings)?;
+        CaptureCmd::Cleanup => {
+            let s = load(settings)?;
             if tun {
                 webfilter_core::capture::routes::teardown(&s.tun2socks.device_name, true);
             } else {

@@ -10,6 +10,12 @@ use super::profanity::{self, SubstringIndex};
 
 static MODEL_JSON: &str = include_str!("../../../../assets/textbayes_model.json");
 
+/// Evidence is measured per this many words. The model only knows adult-
+/// leaning terms (ordinary words add nothing), so without this a long
+/// article piles up stray hits ("sexual", "nude" in an art history page)
+/// until it outweighs the prior; an adult page is dense with them.
+pub const REFERENCE_WORDS: f64 = 300.0;
+
 #[derive(Deserialize)]
 struct ModelData {
     adult_prior: f64,
@@ -123,7 +129,8 @@ impl Model {
         hits
     }
 
-    /// P(adult | text); None when there is no scorable text at all.
+    /// P(adult | text); None when there is no scorable text at all. The
+    /// hits' evidence is scaled to [`REFERENCE_WORDS`] for longer texts.
     pub fn score(&self, text: &str) -> Option<f64> {
         let hits = self.extract(text);
         if hits.is_empty() {
@@ -132,13 +139,16 @@ impl Model {
             }
             return Some(self.adult_prior / (self.adult_prior + self.safe_prior));
         }
-        let (mut la, mut ls) = (self.adult_prior.ln(), self.safe_prior.ln());
-        for h in &hits {
-            let (a, s) = self.features[h];
-            la += ((a + 1.0) / (self.adult_total + self.vocab)).ln();
-            ls += ((s + 1.0) / (self.safe_total + self.vocab)).ln();
-        }
-        Some(if la >= ls { 1.0 / (1.0 + (ls - la).exp()) } else { (la - ls).exp() / (1.0 + (la - ls).exp()) })
+        let evidence: f64 = hits
+            .iter()
+            .map(|h| {
+                let (a, s) = self.features[h];
+                ((a + 1.0) / (self.adult_total + self.vocab)).ln() - ((s + 1.0) / (self.safe_total + self.vocab)).ln()
+            })
+            .sum();
+        let scale = (REFERENCE_WORDS / profanity::word_count(text).max(1) as f64).min(1.0);
+        let x = (self.adult_prior / self.safe_prior).ln() + scale * evidence;
+        Some(if x >= 0.0 { 1.0 / (1.0 + (-x).exp()) } else { x.exp() / (1.0 + x.exp()) })
     }
 }
 
@@ -191,6 +201,11 @@ mod tests {
         ] {
             assert!(m.score(t).unwrap() < 0.8, "{t}");
         }
+        // A long benign article with a few stray terms is not adult text.
+        let filler = "The library opens at nine. Volunteers sort donated books and plan reading hours. ".repeat(200);
+        let article =
+            format!("{filler} Statues of the nude male figure, sexual symbolism and an erotic poem are discussed. {filler}");
+        assert!(m.score(&article).unwrap() < 0.5, "{}", m.score(&article).unwrap());
         for (neutral, explicit) in [
             (
                 "今日は公園で散歩をして、美味しいラーメンを食べました。天気がとても良かったです。",

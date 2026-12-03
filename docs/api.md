@@ -16,7 +16,10 @@ gowebfilter has, with a few additions (marked **new**).
 
 When `auth_enabled` is on, send `POST /api/login` with
 `{"password": "..."}` to get a session cookie, and `POST /api/logout` to
-end it. Requests without a session are rejected, and browsers are
+end it. Each login gets its own session; logout revokes it, changing the
+password revokes all of them, and sessions do not survive a restart. After
+five wrong passwords from one address, logins from it are refused with
+`429` for a growing interval (up to five minutes). Requests without a session are rejected, and browsers are
 redirected to `/login.html`. `GET /api/auth-status` reports whether a login
 is needed.
 
@@ -25,6 +28,12 @@ is needed.
 Routes that change state (shown below with ✎) are refused while the
 [MDM lock](configuration.html#managed-mdm-lock) is on.
 
+Browsers always send an `Origin` header on cross-site `POST`, `PUT` and
+`DELETE` requests. Such requests are refused with `403` unless the origin is
+the management server itself, so a web page on another site cannot change
+settings through an administrator's browser. Clients that send no `Origin`
+(curl, scripts) are not affected.
+
 ## Status
 
 | Method | Path | |
@@ -32,7 +41,7 @@ Routes that change state (shown below with ✎) are refused while the
 | GET | `/health` | `{"status":"ok"}` |
 | GET | `/metrics` | Prometheus metrics |
 | GET | `/api/version` | Build version |
-| GET | `/api/status` | Proxy status, listeners, policy count |
+| GET | `/api/status` | Proxy status, listeners, `policy_count`, and `warnings` (**new**): an unprotected management UI, policy files that failed to load, an unreachable DNS filter, ad-block lists not ready |
 | GET | `/api/tun2socks/status` | TUN capture status |
 | GET | `/api/gateway/status` | Gateway mode status |
 
@@ -40,8 +49,9 @@ Routes that change state (shown below with ✎) are refused while the
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/policies` | All policies |
-| POST ✎ | `/api/policies` | Create a policy (full JSON body) |
+| GET | `/api/policies` | All policies that loaded |
+| GET | `/api/policy-errors` | Policy files that could not be loaded (**new**) |
+| POST ✎ | `/api/policies` | Create a policy (full JSON body; invalid IPs, MACs, thresholds or times are refused with `400`) |
 | GET | `/api/policies/{name}` | One policy |
 | PUT ✎ | `/api/policies/{name}` | Replace a policy. Renaming is allowed |
 | DELETE ✎ | `/api/policies/{name}` | Delete a policy |
@@ -55,17 +65,17 @@ Policy changes are recorded in the audit log (`kind=policy_changes`).
 | Method | Path | |
 |---|---|---|
 | GET | `/api/logs?kind=blocks\|requests\|policy_changes&limit=N` | Most recent entries |
-| GET | `/api/logs/export?kind=…&format=csv\|xlsx&start=YYYY-MM-DD&end=YYYY-MM-DD` | Download |
+| GET | `/api/logs/export?kind=…&format=csv\|xlsx&start=…&end=…` | Download. `start`/`end` are local dates (`YYYY-MM-DD`, whole days) or Unix seconds. CSV cells that a spreadsheet would run as formulas are prefixed with `'` |
 | GET | `/api/analytics?hours=24` | Totals, top domains, per filter, timeline, per device (1 to 720 hours) |
 
 ## Lists
 
 | Method | Path | |
 |---|---|---|
-| GET | `/api/categories` | Installed and available URL categories |
-| POST ✎ | `/api/categories/{name}` | Download one category (**new**) |
+| GET | `/api/categories` | Installed and available URL categories; `lists` gives each with `installed`, `count` and `updated`, `in_use` the ones policies use, `source` the download URL |
+| POST ✎ | `/api/categories/{name}/update` | Download or refresh one category (**new**; `POST /api/categories/{name}` also works) |
 | DELETE ✎ | `/api/categories/{name}` | Remove one category (**new**) |
-| POST ✎ | `/api/categories/update` | Refresh installed categories (**new**) |
+| POST ✎ | `/api/categories/update` | Refresh installed categories and those policies use; `?all=1` downloads every known category (**new**) |
 | GET | `/api/adblock/lists` | Ad-block lists and their status |
 | POST ✎ | `/api/adblock/lists/{name}/update` | Download one list |
 | DELETE ✎ | `/api/adblock/lists/{name}` | Remove one list |
@@ -76,10 +86,10 @@ Policy changes are recorded in the audit log (`kind=policy_changes`).
 | Method | Path | |
 |---|---|---|
 | GET | `/api/ca-cert` | The CA certificate to install on clients |
-| GET | `/api/certs/export` | CA certificate and key |
+| GET | `/api/certs/export` | CA certificate and key. With sign-in off, only from the server itself |
 | POST ✎ | `/api/certs/import` | Replace the CA |
-| GET | `/api/backup` | Settings and policies as one JSON document (**new**) |
-| POST ✎ | `/api/backup/restore` | Restore a backup (**new**) |
+| GET | `/api/backup` | Settings and policies as one JSON document (**new**). Password hashes and the session key are left out unless `?include_secrets=1` (with sign-in off, only from the server itself) |
+| POST ✎ | `/api/backup/restore` | Restore a backup (**new**): the policy set becomes the backup's (policies it lacks are deleted); a backup without secrets keeps the current password |
 
 ## Tools
 

@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title data-i18n="doc.settings">Settings — WebFilter Proxy</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="tailwind.css" />
   <link rel="stylesheet" href="theme.css" />
   <script src="chrome.js"></script>
@@ -72,6 +73,16 @@
         <div class="mb-6">
           <h1 class="text-2xl font-bold text-gray-900" data-i18n="set.title">Settings</h1>
           <p class="text-sm text-gray-500 mt-1" data-i18n="set.subtitle">Global proxy configuration</p>
+        </div>
+
+        <!-- Problems the admin must know about (filtering open, UI exposed) -->
+        <div x-show="(status.warnings || []).length" x-cloak role="alert" class="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <div class="text-sm font-semibold text-amber-800" data-i18n="warn.title">Needs attention</div>
+          <ul class="mt-1 list-disc ps-5 text-sm text-amber-800 space-y-1">
+            <template x-for="w in (status.warnings || [])" :key="w.code + w.message">
+              <li x-text="w.message"></li>
+            </template>
+          </ul>
         </div>
 
         <!-- Interface language -->
@@ -435,6 +446,49 @@
           </div>
         </div>
 
+        <!-- URL category lists -->
+        <div class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mt-4">
+          <div>
+            <div class="text-sm font-semibold text-gray-900" data-i18n="set.categories">URL Category Lists</div>
+            <p class="text-xs text-gray-500 mt-1" data-i18n="set.categoriesDesc">Domain lists that policies allow or block by category (Policy editor, URL Filter). Download the ones you need; they are stored in the categories directory above.</p>
+            <p class="text-xs text-gray-400 mt-1"><span data-i18n="set.categoriesSource">Source:</span> <span class="font-mono" x-text="categorySource"></span></p>
+          </div>
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <span class="text-xs font-medium text-gray-700" data-i18n="set.categoriesStatus">Category lists</span>
+              <div class="flex items-center gap-3">
+                <button type="button" @click="downloadAllCategories()" :disabled="categoryBusy !== ''"
+                        class="text-xs text-blue-600 hover:text-blue-700 font-medium"
+                        x-text="categoryBusy === '**' ? $t('set.adblockUpdating', 'Updating...') : $t('set.categoriesDownloadAll', 'Download all')"></button>
+                <button type="button" @click="updateAllCategories()" :disabled="categoryBusy !== '' || !categoryLists.some(c => c.installed)"
+                        class="text-xs text-blue-600 hover:text-blue-700 font-medium disabled:text-gray-400"
+                        x-text="categoryBusy === '*' ? $t('set.adblockUpdating', 'Updating...') : $t('set.adblockUpdateAll', 'Update all now')"></button>
+              </div>
+            </div>
+            <div class="divide-y divide-gray-100 border border-gray-100 rounded-lg">
+              <template x-for="c in categoryLists" :key="c.name">
+                <div class="flex items-center justify-between gap-2 px-3 py-2 text-sm">
+                  <div class="truncate">
+                    <span class="text-gray-900 font-mono" x-text="c.name"></span>
+                    <span x-show="categoryInUse.includes(c.name)" class="text-xs text-blue-600" data-i18n="set.categoryInUse">used by a policy</span>
+                  </div>
+                  <div class="flex items-center gap-3 text-xs text-gray-500 whitespace-nowrap">
+                    <span x-show="c.installed" x-text="(c.count||0).toLocaleString() + ' ' + $t('set.categoryDomains', 'domains') + ' · ' + (c.updated || '').slice(0, 10)" :title="c.updated"></span>
+                    <span x-show="!c.installed" class="text-gray-400" data-i18n="set.adblockNotDownloaded">not downloaded</span>
+                    <button type="button" x-show="c.known || c.installed" @click="downloadCategory(c.name)" :disabled="categoryBusy !== ''" class="text-blue-600 hover:text-blue-700 font-medium"
+                            :aria-label="(c.installed ? $t('set.adblockUpdate', 'Update') : $t('set.adblockDownload', 'Download')) + ' ' + c.name"
+                            x-text="categoryBusy === c.name ? $t('set.adblockUpdating', 'Updating...') : (c.installed ? $t('set.adblockUpdate', 'Update') : $t('set.adblockDownload', 'Download'))"></button>
+                    <button type="button" x-show="c.installed" @click="deleteCategory(c.name)" :disabled="categoryBusy !== ''"
+                            :aria-label="$t('set.adblockDelete', 'Delete') + ' ' + c.name"
+                            class="text-red-600 hover:text-red-700 font-medium" data-i18n="set.adblockDelete">Delete</button>
+                  </div>
+                </div>
+              </template>
+              <div x-show="categoryLists.length === 0" class="px-3 py-2 text-xs text-gray-400" data-i18n="set.categoriesNone">No category lists available.</div>
+            </div>
+          </div>
+        </div>
+
         <!-- Management HTTPS -->
         <div class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mt-4">
           <div>
@@ -611,12 +665,16 @@
   <script>
     function settingsPage() {
       return {
-        settings: { proxy_listen: ['0.0.0.0:8080', 'socks5@127.0.0.1:1080'], mgmt_host: '0.0.0.0', mgmt_port: 8000, cert_dir: './certs', policies_dir: './policies', logs_dir: './logs', categories_dir: './categories', log_blocks: true, log_requests: true, log_retention_days: 30, default_policy: null, auth_enabled: false, has_password: false, pac_proxy_host: '', pac_direct_hosts: [], pac_direct_ips: [], mgmt_hostname: 'web.filter', upstream_proxy: '', upstream_auth: '', ui_language: 'en', proxy_auth_enabled: false, proxy_auth_username: '', has_proxy_auth: false, adblock: { dir: './adblock', update_hours: 24, custom_lists: [] }, tun2socks: { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] } },
+        settings: { proxy_listen: ['0.0.0.0:8080', 'socks5@127.0.0.1:1080'], mgmt_host: '127.0.0.1', mgmt_port: 8000, cert_dir: './certs', policies_dir: './policies', logs_dir: './logs', categories_dir: './categories', log_blocks: true, log_requests: true, log_retention_days: 30, default_policy: null, auth_enabled: false, has_password: false, pac_proxy_host: '', pac_direct_hosts: [], pac_direct_ips: [], mgmt_hostname: 'web.filter', upstream_proxy: '', upstream_auth: '', ui_language: 'en', proxy_auth_enabled: false, proxy_auth_username: '', has_proxy_auth: false, adblock: { dir: './adblock', update_hours: 24, custom_lists: [] }, tun2socks: { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] } },
         status: { proxy_port: null, tun2socks: { running: false, platform: 'unknown', supported: false, privilege_ok: false, socks_addr: '', binary_present: false } },
         newPassword: '',
         newProxyAuthPassword: '',
         adblockLists: [],
         adblockBusy: '',
+        categoryLists: [],
+        categoryInUse: [],
+        categorySource: '',
+        categoryBusy: '',
         adblockCustomText: '',
         alert: '',
         alertType: 'success',
@@ -664,7 +722,6 @@
           const port = this.freePort(mode, i);
           const addr = port === '' ? '' : `0.0.0.0:${port}`;
           this.settings.proxy_listen[i] = this.serializeListen(mode, addr);
-          this.refreshWireguard();
         },
         setListenAddr(i, addr) {
           this.settings.proxy_listen[i] = this.serializeListen(this.listenMode(this.settings.proxy_listen[i]), addr);
@@ -709,8 +766,48 @@
             }
           } catch (e) {}
           await this.loadStatus();
-          await this.refreshWireguard();
+          // WireGuard is not served by this build; only ask when configured.
+          if ((this.settings.proxy_listen || []).some(e => /^wireguard@/i.test(String(e)))) await this.refreshWireguard();
           await this.loadAdblock();
+          await this.loadCategories();
+        },
+
+        async loadCategories() {
+          try {
+            const r = await fetch('/api/categories');
+            if (r.ok) {
+              const d = await r.json();
+              this.categoryLists = d.lists || [];
+              this.categoryInUse = d.in_use || [];
+              this.categorySource = d.source || '';
+            }
+          } catch (e) {}
+        },
+        async categoryCall(url, method, busy) {
+          this.categoryBusy = busy;
+          try {
+            const r = await fetch(url, { method });
+            const body = await r.json().catch(() => ({}));
+            if (!r.ok) {
+              this.alert = body.detail || window.wfT('set.categoryFailed');
+              this.alertType = 'error';
+            } else if (body.failed) {
+              const names = Object.entries(body.results || {}).filter(([, v]) => v !== 'ok').map(([k]) => k);
+              this.alert = window.wfT('set.categoryFailed') + ' ' + names.join(', ');
+              this.alertType = 'error';
+            }
+          } catch (e) {
+            this.alert = e.message; this.alertType = 'error';
+          }
+          this.categoryBusy = '';
+          await this.loadCategories();
+        },
+        downloadCategory(name) { return this.categoryCall(`/api/categories/${encodeURIComponent(name)}/update`, 'POST', name); },
+        updateAllCategories() { return this.categoryCall('/api/categories/update', 'POST', '*'); },
+        downloadAllCategories() { return this.categoryCall('/api/categories/update?all=1', 'POST', '**'); },
+        deleteCategory(name) {
+          if (!confirm(window.wfT('set.categoryDeleteConfirm').replace('{name}', name))) return;
+          return this.categoryCall(`/api/categories/${encodeURIComponent(name)}`, 'DELETE', name);
         },
 
         async loadAdblock() {

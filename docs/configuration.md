@@ -55,12 +55,12 @@ The TLS variants present a certificate signed by the filter's own CA.
 
 | Key | Default | |
 |---|---|---|
-| `mgmt_host`, `mgmt_port` | `0.0.0.0`, `8000` | Address of the UI and API |
+| `mgmt_host`, `mgmt_port` | `127.0.0.1`, `8000` | Address of the UI and API. Set `0.0.0.0` to manage from other devices, and turn on sign-in when you do: the dashboard warns while the UI is reachable from the network without a password. `WEBFILTER_MGMT_HOST` sets the value written on first run (the Docker image uses `0.0.0.0`) |
 | `mgmt_tls` | `false` | Serve the UI over HTTPS |
 | `mgmt_cert_file`, `mgmt_key_file` | empty | Certificate to use; if empty, one is issued by the CA |
 | `mgmt_hostname` | `web.filter` | Hostname that clients going through the proxy can use to reach the UI |
 | `mgmt_hostname_ip` | empty | IP that `mgmt_hostname` resolves to for clients |
-| `auth_enabled`, `password_hash`, `secret_key` | off | UI login. Set the password in the UI |
+| `auth_enabled`, `password_hash`, `secret_key` | off | UI login. Set the password in the UI. Backups leave these out unless asked to include them |
 | `ui_language` | `en` | Language of the UI and the block page |
 | `metrics_enabled`, `metrics_token` | on, empty | `/metrics`. Scrapers can send the token as a bearer token |
 
@@ -73,14 +73,14 @@ The TLS variants present a certificate signed by the filter's own CA.
 | `categories_dir` | `./categories` | Downloaded category lists |
 | `logs_dir` | `./logs` | SQLite log database |
 | `log_blocks`, `log_requests` | `true` | What gets logged |
-| `log_retention_days` | `30` | Pruned on a timer. The audit log is kept for at least a year |
-| `default_policy` | `null` | Policy for clients that nothing matched |
+| `log_retention_days` | `30` | Pruned on a timer. `0` keeps everything; negative values are refused. The audit log is kept for at least a year |
+| `default_policy` | `null` | Name of the policy for clients that no MAC, IP, range or catch-all policy matched |
 
 ### Proxy behaviour
 
 | Key | |
 |---|---|
-| `upstream_proxy`, `upstream_auth` | Forward through another proxy |
+| `upstream_proxy`, `upstream_auth` | Forward through another HTTP proxy: `host:port` or `http://[user:pass@]host[:port]`, credentials `user:pass`. Plain HTTP is sent to it in absolute form; HTTPS, spliced tunnels, SOCKS and DoH lookups go through `CONNECT`. Loopback destinations and transparent/TUN-captured connections stay direct. Applies live |
 | `proxy_auth_enabled`, `proxy_auth_username`, `proxy_auth_password_hash` | Require Basic auth on the proxy. Verified credentials are cached |
 | `pac_proxy_host`, `pac_direct_hosts`, `pac_direct_ips` | Contents of `/proxy.pac` and `/wpad.dat` |
 
