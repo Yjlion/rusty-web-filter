@@ -104,7 +104,6 @@ pub type UpstreamClient = Client<HttpsConnector, HttpBody>;
 pub struct Engine {
     pub rt: Arc<Runtime>,
     pub pipeline: Arc<Pipeline>,
-    client: UpstreamClient,
     conn_ids: AtomicU64,
 }
 
@@ -143,16 +142,19 @@ pub fn split_authority(auth: &str, default_port: u16) -> (String, u16) {
 
 impl Engine {
     pub fn new(rt: Arc<Runtime>, pipeline: Pipeline) -> Arc<Engine> {
-        let client = upstream::http_client().clone();
-        Arc::new(Engine { rt, pipeline: Arc::new(pipeline), client, conn_ids: AtomicU64::new(1) })
+        // Install the process-wide rustls provider up front (the upstream
+        // client is built lazily, and other TLS users rely on the default).
+        let _ = crate::certs::crypto_provider();
+        Arc::new(Engine { rt, pipeline: Arc::new(pipeline), conn_ids: AtomicU64::new(1) })
     }
 
     pub fn next_conn_id(&self) -> u64 {
         self.conn_ids.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn client(&self) -> &UpstreamClient {
-        &self.client
+    /// The shared upstream client (see [`upstream::http_client`]).
+    pub fn client(&self) -> UpstreamClient {
+        upstream::http_client()
     }
 
     /// Log + count a refused tunnel (no request row: no flow exists).
@@ -370,11 +372,14 @@ impl Engine {
                 }
             }
         }
+        if let Some(a) = upstream::parent_authorization(&uri) {
+            headers.insert(header::PROXY_AUTHORIZATION, a);
+        }
         let mut req = Request::new(std::mem::take(&mut flow.req_body).into_http());
         *req.method_mut() = flow.method.clone();
         *req.uri_mut() = uri;
         *req.headers_mut() = headers;
-        let resp = tokio::time::timeout(Duration::from_secs(120), self.client.request(req))
+        let resp = tokio::time::timeout(Duration::from_secs(120), upstream::http_client().request(req))
             .await
             .map_err(|_| "upstream response timed out".to_string())?
             .map_err(|e| {

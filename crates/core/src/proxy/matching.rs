@@ -131,12 +131,31 @@ pub fn url_matches(host: &str, url: &str, pattern: &str) -> bool {
         }
         for prefix in ["https://", "http://"] {
             if let Some(rest) = url.strip_prefix(prefix) {
-                return fnmatch(rest, pattern) || rest.starts_with(pattern);
+                if fnmatch(rest, pattern) || rest.starts_with(pattern) {
+                    return true;
+                }
+                // A pattern without a port also covers the site on another
+                // port ("example.com/x" matches "example.com:8080/x").
+                let pattern_host = pattern.split('/').next().unwrap_or("");
+                if pattern_host.contains(':') {
+                    return false;
+                }
+                return without_port(rest).is_some_and(|bare| fnmatch(&bare, pattern) || bare.starts_with(pattern));
             }
         }
         return false;
     }
     host_matches(host, pattern)
+}
+
+/// `host:port/path` -> `host/path` (None when there is no port).
+fn without_port(rest: &str) -> Option<String> {
+    let (auth, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let colon = auth.rfind(':')?;
+    if auth.ends_with(']') || !auth[colon + 1..].bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(format!("{}{path}", &auth[..colon]))
 }
 
 pub fn url_in_list(host: &str, url: &str, patterns: &[String]) -> bool {
@@ -173,6 +192,17 @@ pub fn in_url_scope(host: &str, url: &str, exclude: &[String], include_only: &[S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_patterns_ignore_a_non_default_port() {
+        let u = "http://127.0.0.1:18090/text/bayes";
+        assert!(url_matches("127.0.0.1", u, "127.0.0.1/text/bayes"));
+        assert!(url_matches("127.0.0.1", u, "127.0.0.1:18090/text/*"));
+        assert!(!url_matches("127.0.0.1", u, "127.0.0.1:9999/text/bayes"));
+        assert!(url_matches("example.com", "https://example.com:8443/a/b", "example.com/a/"));
+        assert!(!url_matches("example.com", "https://example.com:8443/a/b", "example.com/c/"));
+        assert!(!url_matches("[::1]", "http://[::1]/a", "::1/b"));
+    }
 
     #[test]
     fn matching() {

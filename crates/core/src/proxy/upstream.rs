@@ -2,6 +2,10 @@
 //! TUN-capture mode each socket carries the egress fwmark that exempts it
 //! from capture - including DNS, which uses a resolver built on the same
 //! socket factory (no global resolver bypass to work around).
+//!
+//! With an upstream (parent) proxy configured, origin connections are
+//! tunnelled through it with CONNECT and plain-HTTP requests are sent to it
+//! in absolute form; loopback destinations stay direct.
 
 use std::future::Future;
 use std::io;
@@ -16,7 +20,9 @@ use hickory_resolver::Resolver;
 use hickory_resolver::net::runtime::iocompat::AsyncIoTokioAsStd;
 use hickory_resolver::net::runtime::{RuntimeProvider, TokioHandle, TokioTime};
 use http::Uri;
+use hyper_util::client::legacy::connect::{Connected, Connection};
 use hyper_util::rt::TokioIo;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpSocket, TcpStream, UdpSocket};
 
 pub const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(15);
@@ -144,8 +150,149 @@ pub async fn resolve(host: &str) -> io::Result<Vec<IpAddr>> {
     Ok(ips)
 }
 
-/// Resolve and connect, trying each address in turn.
+// ------------------------------------------------------------------ upstream proxy
+
+/// The configured upstream (parent) HTTP proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParentProxy {
+    pub host: String,
+    pub port: u16,
+    /// `Proxy-Authorization` value, when credentials are configured.
+    pub authorization: Option<String>,
+}
+
+/// Parse the `upstream_proxy` / `upstream_auth` settings: `host:port` or
+/// `http://[user:pass@]host[:port]`, credentials `user:pass` (the separate
+/// field wins). Empty = no upstream proxy.
+pub fn parse_parent_proxy(url: &str, auth: &str) -> Result<Option<ParentProxy>, String> {
+    use base64::Engine as _;
+    let url = url.trim();
+    if url.is_empty() {
+        return Ok(None);
+    }
+    let full = if url.contains("://") { url.to_string() } else { format!("http://{url}") };
+    let u = url::Url::parse(&full).map_err(|e| format!("upstream proxy {url:?}: {e}"))?;
+    if u.scheme() != "http" {
+        return Err(format!("upstream proxy {url:?}: only http:// proxies are supported"));
+    }
+    let host = u.host_str().filter(|h| !h.is_empty()).ok_or_else(|| format!("upstream proxy {url:?}: missing host"))?;
+    let creds = match auth.trim() {
+        "" if !u.username().is_empty() => {
+            Some(format!("{}:{}", percent_decode(u.username()), percent_decode(u.password().unwrap_or(""))))
+        }
+        "" => None,
+        a => Some(a.to_string()),
+    };
+    Ok(Some(ParentProxy {
+        host: host.trim_start_matches('[').trim_end_matches(']').to_string(),
+        port: u.port_or_known_default().unwrap_or(80),
+        authorization: creds.map(|c| format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(c))),
+    }))
+}
+
+/// `%XX` escapes in URL user info.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), b.get(i + 2).and_then(|c| hex(*c)))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+static PARENT: LazyLock<arc_swap::ArcSwapOption<ParentProxy>> = LazyLock::new(Default::default);
+
+/// Route origin connections through `p` (None = direct). Process-wide, like
+/// the egress mark; pooled connections made before the change are reused
+/// until they idle out.
+pub fn set_parent_proxy(p: Option<ParentProxy>) {
+    if PARENT.load().as_deref() != p.as_ref() {
+        match &p {
+            Some(p) => tracing::info!("upstream: forwarding through http://{}:{}", p.host, p.port),
+            None if PARENT.load().is_some() => tracing::info!("upstream: connecting directly"),
+            None => {}
+        }
+        PARENT.store(p.map(Arc::new));
+        CLIENT.store(Arc::new(build_client()));
+    }
+}
+
+/// The parent proxy to use for `host`, if any (loopback stays direct).
+fn parent_for(host: &str) -> Option<Arc<ParentProxy>> {
+    let p = PARENT.load_full()?;
+    let h = host.trim_start_matches('[').trim_end_matches(']');
+    let local = h.eq_ignore_ascii_case("localhost") || h.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback());
+    (!local).then_some(p)
+}
+
+/// `Proxy-Authorization` to add to a plain-HTTP request for `uri` that goes
+/// to the parent proxy in absolute form.
+pub fn parent_authorization(uri: &Uri) -> Option<http::HeaderValue> {
+    if uri.scheme_str() != Some("http") {
+        return None;
+    }
+    let p = parent_for(uri.host()?)?;
+    http::HeaderValue::from_str(p.authorization.as_deref()?).ok()
+}
+
+fn authority(host: &str, port: u16) -> String {
+    if host.contains(':') && !host.starts_with('[') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
+}
+
+/// Open a CONNECT tunnel to `host:port` through `p`.
+async fn tunnel(p: &ParentProxy, host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    let mut s = connect_direct(&p.host, p.port, timeout).await?;
+    let target = authority(host, port);
+    let mut head = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n");
+    if let Some(a) = &p.authorization {
+        head.push_str(&format!("Proxy-Authorization: {a}\r\n"));
+    }
+    head.push_str("\r\n");
+    let handshake = async {
+        s.write_all(head.as_bytes()).await?;
+        // Byte by byte: nothing after the blank line may be consumed here.
+        let mut resp = Vec::with_capacity(256);
+        let mut b = [0u8; 1];
+        while !resp.ends_with(b"\r\n\r\n") {
+            if resp.len() > 16 * 1024 || s.read(&mut b).await? == 0 {
+                return Err(io::Error::other(format!("upstream proxy closed during CONNECT {target}")));
+            }
+            resp.push(b[0]);
+        }
+        let line = String::from_utf8_lossy(&resp[..resp.iter().position(|&c| c == b'\r').unwrap_or(0)]).into_owned();
+        match line.split_whitespace().nth(1).and_then(|c| c.parse::<u16>().ok()) {
+            Some(200..=299) => Ok(()),
+            _ => Err(io::Error::other(format!("upstream proxy refused CONNECT {target}: {line}"))),
+        }
+    };
+    match tokio::time::timeout(timeout, handshake).await {
+        Ok(Ok(())) => Ok(s),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("CONNECT {target} via upstream proxy: timed out"))),
+    }
+}
+
+/// Connect to an origin: through the upstream proxy when one is set.
 pub async fn connect(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
+    match parent_for(host) {
+        Some(p) => tunnel(&p, host, port, timeout).await,
+        None => connect_direct(host, port, timeout).await,
+    }
+}
+
+/// Resolve and connect, trying each address in turn.
+async fn connect_direct(host: &str, port: u16, timeout: Duration) -> io::Result<TcpStream> {
     let ips = resolve(host).await?;
     let mut last = None;
     for ip in ips.into_iter().take(4) {
@@ -258,12 +405,49 @@ pub async fn connect_tls(host: &str, port: u16, alpn: &[&[u8]]) -> io::Result<to
 
 // ------------------------------------------------------------------ hyper connector
 
+/// A connection from [`UpstreamConnector`]: plain-HTTP connections to the
+/// parent proxy are flagged so hyper sends absolute-form requests.
+pub struct UpstreamIo {
+    io: TokioIo<TcpStream>,
+    proxied: bool,
+}
+
+impl Connection for UpstreamIo {
+    fn connected(&self) -> Connected {
+        self.io.connected().proxy(self.proxied)
+    }
+}
+
+impl hyper::rt::Read for UpstreamIo {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: hyper::rt::ReadBufCursor<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_read(cx, buf)
+    }
+}
+
+impl hyper::rt::Write for UpstreamIo {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write(cx, buf)
+    }
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_flush(cx)
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().io).poll_shutdown(cx)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+    fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, bufs: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().io).poll_write_vectored(cx, bufs)
+    }
+}
+
 /// `tower::Service<Uri>` producing marked TCP connections for hyper-util.
 #[derive(Clone, Default)]
 pub struct UpstreamConnector;
 
 impl tower_service::Service<Uri> for UpstreamConnector {
-    type Response = TokioIo<TcpStream>;
+    type Response = UpstreamIo;
     type Error = io::Error;
     type Future = Pin<Box<dyn Future<Output = io::Result<Self::Response>> + Send>>;
 
@@ -274,8 +458,15 @@ impl tower_service::Service<Uri> for UpstreamConnector {
     fn call(&mut self, uri: Uri) -> Self::Future {
         Box::pin(async move {
             let host = uri.host().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "missing host"))?.to_string();
-            let port = uri.port_u16().unwrap_or(if uri.scheme_str() == Some("https") { 443 } else { 80 });
-            Ok(TokioIo::new(connect(&host, port, UPSTREAM_TIMEOUT).await?))
+            let https = uri.scheme_str() == Some("https");
+            let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
+            // Plain HTTP goes to the parent as absolute-form requests (no
+            // CONNECT, which proxies often allow to port 443 only).
+            if !https && let Some(p) = parent_for(&host) {
+                let io = TokioIo::new(connect_direct(&p.host, p.port, UPSTREAM_TIMEOUT).await?);
+                return Ok(UpstreamIo { io, proxied: true });
+            }
+            Ok(UpstreamIo { io: TokioIo::new(connect(&host, port, UPSTREAM_TIMEOUT).await?), proxied: false })
         })
     }
 }
@@ -296,18 +487,23 @@ pub type SharedClient = hyper_util::client::legacy::Client<HttpsConnector, crate
 /// Largest HTTP/2 header block accepted, upstream and from clients.
 pub const MAX_HEADER_LIST_SIZE: u32 = 256 * 1024;
 
-/// The process-wide pooled upstream client (h2 + HTTP/1.1).
-pub fn http_client() -> &'static SharedClient {
-    static C: OnceLock<SharedClient> = OnceLock::new();
-    C.get_or_init(|| {
-        hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
-            .pool_idle_timeout(Duration::from_secs(90))
-            .pool_max_idle_per_host(16)
-            // hyper's h2 default (16 KiB) rejects real sites' response
-            // headers (large CSP/cookie sets) with a 502.
-            .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
-            .build(https_connector())
-    })
+fn build_client() -> SharedClient {
+    hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new())
+        .pool_idle_timeout(Duration::from_secs(90))
+        .pool_max_idle_per_host(16)
+        // hyper's h2 default (16 KiB) rejects real sites' response
+        // headers (large CSP/cookie sets) with a 502.
+        .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
+        .build(https_connector())
+}
+
+static CLIENT: LazyLock<arc_swap::ArcSwap<SharedClient>> = LazyLock::new(|| arc_swap::ArcSwap::from_pointee(build_client()));
+
+/// The process-wide pooled upstream client (h2 + HTTP/1.1). Replaced (with
+/// an empty pool) when the upstream proxy changes, so kept-alive
+/// connections cannot keep the old route: fetch it per request.
+pub fn http_client() -> SharedClient {
+    (**CLIENT.load()).clone()
 }
 
 /// Simple GET/POST helper on the shared client (downloads, DoH, ...).
@@ -331,6 +527,9 @@ pub async fn fetch(
             req.headers_mut().insert(k, v);
         }
     }
+    if let Some(a) = parent_authorization(req.uri()) {
+        req.headers_mut().insert(http::header::PROXY_AUTHORIZATION, a);
+    }
     let fut = async {
         let resp = http_client().request(req).await.map_err(io::Error::other)?;
         let (parts, b) = resp.into_parts();
@@ -349,4 +548,23 @@ pub async fn fetch(
         Ok((parts.status, parts.headers, data))
     };
     tokio::time::timeout(timeout, fut).await.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "request timed out"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parent_proxy_settings() {
+        assert_eq!(parse_parent_proxy("", "u:p").unwrap(), None);
+        let p = parse_parent_proxy("proxy.lan:3128", "").unwrap().unwrap();
+        assert_eq!((p.host.as_str(), p.port, p.authorization), ("proxy.lan", 3128, None));
+        let p = parse_parent_proxy("http://alice:s%40cret@10.0.0.1:8080/", "").unwrap().unwrap();
+        assert_eq!(p.authorization.as_deref(), Some("Basic YWxpY2U6c0BjcmV0"));
+        let p = parse_parent_proxy("http://alice:x@[::1]:8080", "bob:pw").unwrap().unwrap();
+        assert_eq!((p.host.as_str(), p.authorization.as_deref()), ("::1", Some("Basic Ym9iOnB3")));
+        assert_eq!(parse_parent_proxy("http://proxy", "").unwrap().unwrap().port, 80);
+        assert!(parse_parent_proxy("socks5://proxy:1080", "").is_err());
+        assert!(parse_parent_proxy("https://proxy:443", "").is_err());
+    }
 }

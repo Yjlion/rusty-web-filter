@@ -80,7 +80,7 @@ The TLS variants present a certificate signed by the filter's own CA.
 
 | Key | |
 |---|---|
-| `upstream_proxy`, `upstream_auth` | Forward through another proxy |
+| `upstream_proxy`, `upstream_auth` | Forward through another HTTP proxy: `host:port` or `http://[user:pass@]host[:port]`, credentials `user:pass`. Plain HTTP is sent to it in absolute form; HTTPS, spliced tunnels, SOCKS and DoH lookups go through `CONNECT`. Loopback destinations and transparent/TUN-captured connections stay direct. Applies live |
 | `proxy_auth_enabled`, `proxy_auth_username`, `proxy_auth_password_hash` | Require Basic auth on the proxy. Verified credentials are cached |
 | `pac_proxy_host`, `pac_direct_hosts`, `pac_direct_ips` | Contents of `/proxy.pac` and `/wpad.dat` |
 

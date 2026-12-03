@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{MgmtServer, json_error, json_response};
-use crate::addons::text::{keyword_score, strip_html};
+use crate::addons::text::{classify, strip_html};
 use crate::classify::image::{Scores, score_detailed};
 use crate::classify::textbayes::Model;
 use crate::models::{MitmMode, Policy};
@@ -88,14 +88,9 @@ pub async fn scan(body: Bytes) -> Response {
         return json_response(StatusCode::OK, json!({"type": "other", "url": target.as_str(), "content_type": ct}));
     }
     let html = String::from_utf8_lossy(&body).into_owned();
-    let text = strip_html(&html);
-    let keyword = keyword_score(&text);
-    let mut nsfw = keyword >= 1.0;
-    let mut ml: Value = Value::Null;
-    if !nsfw && let Some(p) = Model::embedded().score(&text) {
-        ml = json!(p);
-        nsfw = p >= tt;
-    }
+    // The same decision the filter makes (short pages are not scored).
+    let v = classify(&strip_html(&html), tt);
+    let (nsfw, keyword, ml) = (v.block, v.keyword, json!(v.ml));
     let mut seen = std::collections::HashSet::new();
     let targets: Vec<url::Url> = IMG_SRC
         .captures_iter(&html)

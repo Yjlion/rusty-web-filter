@@ -54,6 +54,18 @@ pub fn categories_referenced<P: AsRef<Policy>>(policies: &[P]) -> Vec<String> {
 
 pub type MacLookup = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
+/// Point outbound connections at the configured upstream proxy (a value
+/// the settings validation would reject leaves connections direct).
+fn apply_parent_proxy(s: &GlobalSettings) {
+    match crate::proxy::upstream::parse_parent_proxy(&s.upstream_proxy, &s.upstream_auth) {
+        Ok(p) => crate::proxy::upstream::set_parent_proxy(p),
+        Err(e) => {
+            tracing::warn!("{e}; connecting directly");
+            crate::proxy::upstream::set_parent_proxy(None);
+        }
+    }
+}
+
 /// One enforced policy (see [`Runtime::policy_entries`]).
 #[derive(Debug, Clone)]
 pub struct PolicyEntry {
@@ -113,6 +125,7 @@ impl Runtime {
         let leaf_issuer = Arc::new(LeafIssuer::new(ca)?);
         let logs = LogStore::open(s.db_path(), s.log_retention_days, s.log_requests, s.log_blocks)?;
         crate::neighbors::configure_oui(&s.oui_path);
+        apply_parent_proxy(&s);
         let s = Arc::new(s);
         let (settings_tx, _) = watch::channel(s.clone());
         let rt = Arc::new(Runtime {
@@ -164,6 +177,7 @@ impl Runtime {
         }
         self.categories.configure(&merged.categories_dir);
         self.adblock.apply(&merged.adblock);
+        apply_parent_proxy(&merged);
         self.logs.configure(merged.log_retention_days, merged.log_requests, merged.log_blocks);
         crate::neighbors::configure_oui(&merged.oui_path);
         let merged = Arc::new(merged);

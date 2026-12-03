@@ -78,6 +78,7 @@ pub fn validate_settings(s: &GlobalSettings) -> Result<(), SettingsError> {
     if s.proxy_auth_enabled && s.proxy_auth_password_hash.is_empty() {
         return Err(SettingsError::validation("Set a proxy auth password before enabling proxy authentication."));
     }
+    crate::proxy::upstream::parse_parent_proxy(&s.upstream_proxy, &s.upstream_auth).map_err(SettingsError::validation)?;
     if s.log_retention_days < 0 {
         return Err(SettingsError::validation("log_retention_days must be 0 (keep forever) or more."));
     }

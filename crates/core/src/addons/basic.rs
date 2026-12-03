@@ -8,7 +8,7 @@ use http::{HeaderValue, StatusCode};
 
 use crate::logstore::{RequestEntry, now_ts};
 use crate::metrics;
-use crate::proxy::hostgate::{CategoryDecision, category_verdict};
+use crate::proxy::hostgate::{CategoryDecision, category_verdict, host_filter_verdict};
 use crate::proxy::matching::{domain_in_list, url_matches};
 use crate::proxy::{Addon, Flow, FlowResponse, ua_passthrough};
 
@@ -105,7 +105,19 @@ impl Addon for UrlFilter {
     }
     async fn on_request(&self, f: &mut Flow) {
         let Some(p) = f.policy.clone() else { return };
-        if !p.url_filter.enabled || f.mitm_passthrough {
+        if !p.url_filter.enabled {
+            return;
+        }
+        if f.mitm_passthrough {
+            // Not inspected (MITM include mode, pass-through user agent): the
+            // same host-level rules a spliced HTTPS tunnel gets, so a client
+            // cannot skip the block list by sending a listed user agent.
+            let v = host_filter_verdict(Some(&f.rt.categories), Some(&p), &f.host());
+            if v.blocked {
+                f.block(&v.reason, &v.component);
+            } else if v.allowed {
+                f.url_allowed = true;
+            }
             return;
         }
         let (host, url) = (f.host(), crate::proxy::matching::canonical_url(&f.url));
@@ -153,7 +165,8 @@ impl Addon for DohFilter {
         "doh_filter"
     }
     async fn on_request(&self, f: &mut Flow) {
-        if f.exempt() {
+        // Pass-through flows are still checked, as spliced tunnels are.
+        if f.url_allowed || f.response.is_some() {
             return;
         }
         let Some(p) = f.policy.clone() else { return };

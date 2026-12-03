@@ -109,7 +109,11 @@ search tabs entirely.
 
 ### Text classifier (`text_classifier`)
 
-An embedded Bayesian adult-text classifier.
+An embedded Bayesian adult-text classifier. A page is blocked when it has
+at least three adult keywords and one per 250 words, or when its Bayesian
+score reaches `threshold`; that score weighs the adult terms per 300 words,
+so a long article that mentions a few of them is not blocked. Pages with
+under 100 characters of text are not scored.
 
 | Key | Default | |
 |---|---|---|
