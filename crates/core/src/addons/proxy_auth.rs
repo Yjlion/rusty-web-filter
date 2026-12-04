@@ -1,8 +1,9 @@
 //! Proxy Basic authentication. A connection authenticated once (CONNECT or
-//! SOCKS5) stays authenticated; verified credentials are cached so PBKDF2
-//! does not run on every plain-HTTP request.
+//! SOCKS5) stays authenticated; verification results are cached so PBKDF2
+//! does not run on every plain-HTTP request, nor on every retry of a wrong
+//! password.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,12 +18,24 @@ use crate::pwhash;
 use crate::state::Runtime;
 
 const CACHE_TTL: Duration = Duration::from_secs(600);
+/// A rejected password is not re-verified for this long.
+const REJECT_TTL: Duration = Duration::from_secs(5);
+
+/// Keeps accepted credentials for CACHE_TTL, rejected ones for REJECT_TTL.
+struct VerdictExpiry;
+
+impl moka::Expiry<[u8; 32], bool> for VerdictExpiry {
+    fn expire_after_create(&self, _: &[u8; 32], ok: &bool, _: Instant) -> Option<Duration> {
+        Some(if *ok { CACHE_TTL } else { REJECT_TTL })
+    }
+}
 
 pub struct ProxyAuth {
     rt: Arc<Runtime>,
     authed: Mutex<HashSet<u64>>,
-    /// sha256(user:pass:stored_hash) -> verified at
-    verified: Mutex<HashMap<[u8; 32], Instant>>,
+    /// sha256(user:pass:stored_hash) -> password verified. Concurrent
+    /// checks of the same credentials run PBKDF2 once.
+    verdicts: moka::sync::Cache<[u8; 32], bool>,
 }
 
 pub fn parse_basic(header: &str) -> Option<(String, String)> {
@@ -38,7 +51,8 @@ pub fn parse_basic(header: &str) -> Option<(String, String)> {
 
 impl ProxyAuth {
     pub fn new(rt: Arc<Runtime>) -> ProxyAuth {
-        ProxyAuth { rt, authed: Mutex::new(HashSet::new()), verified: Mutex::new(HashMap::new()) }
+        let verdicts = moka::sync::Cache::builder().max_capacity(4096).expire_after(VerdictExpiry).build();
+        ProxyAuth { rt, authed: Mutex::new(HashSet::new()), verdicts }
     }
 
     fn enabled(&self) -> bool {
@@ -52,20 +66,9 @@ impl ProxyAuth {
             return false;
         }
         let key: [u8; 32] = Sha256::digest(format!("{user}:{pass}:{}", s.proxy_auth_password_hash)).into();
-        if let Some(t) = self.verified.lock().get(&key)
-            && t.elapsed() < CACHE_TTL
-        {
-            return true;
-        }
-        let ok = pwhash::verify(pass, &s.proxy_auth_password_hash);
-        if ok {
-            let mut v = self.verified.lock();
-            if v.len() > 1024 {
-                v.clear();
-            }
-            v.insert(key, Instant::now());
-        }
-        ok
+        // PBKDF2 (200k iterations) takes 50-300 ms: keep it off the async
+        // worker's poll loop where the runtime allows it.
+        self.verdicts.get_with(key, || off_runtime(|| pwhash::verify(pass, &s.proxy_auth_password_hash)))
     }
 
     fn valid_headers(&self, h: &HeaderMap) -> bool {
@@ -128,11 +131,47 @@ impl Addon for ProxyAuth {
     }
 }
 
+/// Run CPU-heavy `f` with `block_in_place` on a multi-thread runtime (other
+/// tasks move to another worker), inline otherwise.
+fn off_runtime<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn basic() {
         assert_eq!(super::parse_basic("Basic dXNlcjpwYXNz"), Some(("user".into(), "pass".into())));
         assert_eq!(super::parse_basic("bearer x"), None);
+    }
+
+    #[test]
+    fn rejected_password_is_cached_briefly() {
+        use moka::Expiry;
+        let now = std::time::Instant::now();
+        assert_eq!(super::VerdictExpiry.expire_after_create(&[0; 32], &true, now), Some(super::CACHE_TTL));
+        assert_eq!(super::VerdictExpiry.expire_after_create(&[0; 32], &false, now), Some(super::REJECT_TTL));
+        let cache: moka::sync::Cache<[u8; 32], bool> =
+            moka::sync::Cache::builder().max_capacity(16).expire_after(super::VerdictExpiry).build();
+        let mut runs = 0;
+        for _ in 0..3 {
+            assert!(!cache.get_with([1; 32], || {
+                runs += 1;
+                false
+            }));
+        }
+        assert_eq!(runs, 1, "wrong password verified once, not per attempt");
+    }
+
+    #[test]
+    fn off_runtime_works_on_both_runtime_flavors() {
+        assert_eq!(super::off_runtime(|| 1), 1);
+        let ct = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        assert_eq!(ct.block_on(async { super::off_runtime(|| 2) }), 2);
+        let mt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).build().unwrap();
+        assert_eq!(mt.block_on(async { tokio::spawn(async { super::off_runtime(|| 3) }).await.unwrap() }), 3);
     }
 }
