@@ -21,6 +21,14 @@ cargo build --release -p webfilter       # fat LTO: slow, only for shipping
 Never use `--release` for tests: the release profile is fat-LTO and takes
 very long on small machines.
 
+## Releasing
+
+Follow `docs/releasing.md`: `scripts/release.sh X.Y.Z` (or `--pr` then
+`--tag`). The version lives only in `[workspace.package]`; `Cargo.lock` must
+be bumped with it (`cargo update -w`), and the tag must be pushed after the
+bump is on `main`. Add user-visible changes to `CHANGELOG.md` `[Unreleased]`
+in the same change; that section becomes the release notes.
+
 ## Layout
 
 - `crates/core` (`webfilter_core`): everything. `crates/webfilter`: the

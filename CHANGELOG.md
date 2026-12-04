@@ -1,0 +1,83 @@
+# Changelog
+
+All notable changes to this project are listed here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
+[Semantic Versioning](https://semver.org/). The section of a version is used
+as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
+
+## [Unreleased]
+
+## [0.1.3] - 2026-12-03
+
+### Release process
+- `scripts/release.sh` and [docs/releasing.md](docs/releasing.md): one
+  documented way to cut a release.
+- The release workflow checks that `Cargo.lock` matches `Cargo.toml` and that
+  the tag is on `main`; CI checks the lockfile on every pull request.
+- Research notes on classifiers and post-port optimisations in `docs/research/`.
+- A pre-release tag (`v0.2.0-rc.1`) now needs the same version in
+  `Cargo.toml`, so the binary reports what it was released as.
+
+### Fixed
+- Image classifier: animations are scored on frames spread across the first
+  12 (first and last included); a benign first frame no longer hides a short GIF.
+- Text classifier: evidence is weighed per 300 words and the keyword prefilter
+  needs one hit per 250 words on long pages, so ordinary encyclopedia articles
+  are no longer blocked. The Tools scan uses the same decision as the filter.
+- A pass-through user agent or include-mode bypass no longer skips the host
+  block list and DoH filter on plain HTTP.
+- `upstream_proxy` / `upstream_auth` are now used (CONNECT for TLS, tunnels,
+  SOCKS and DoH; absolute form for plain HTTP) and apply live.
+- URL path patterns without a port also match the site on another port.
+- Management server: with sign-in off, requests whose `Host` is not an IP,
+  localhost, `mgmt_host` or the machine name are refused (DNS rebinding).
+- Policy views, simulator and backup show the enforced set, including the last
+  good version of a broken file with `load_error`; restore deletes every
+  policy not in the backup.
+- Runtime directories not set in `settings.json` are rooted beside the config
+  directory instead of the working directory.
+
+### Added
+- Embedded SVG favicon.
+- Offline end-to-end tests for every policy area and the upstream proxy.
+
+## [0.1.2] - 2026-12-02
+
+### Fixed
+- A malformed policy file no longer disables every policy; bad files are
+  reported (`/api/policy-errors`, dashboard) and keep their last good version.
+- Proxy auth covers HTTPS; MAC-only policies are no longer catch-alls.
+- Host matching ignores case and a trailing dot; a bare domain covers its
+  subdomains. DoH filtering applies to spliced hosts.
+- Management hardening: default `mgmt_host` 127.0.0.1, cross-origin mutations
+  refused, revocable sessions with login throttling, secrets omitted from
+  backups by default, restore replaces policies.
+- Changing the management address no longer fails with "address in use".
+
+### Added
+- Settings: URL category lists (download, update, delete); the policy editor
+  can download missing categories.
+- CLI: `categories`, `adblock` and `oui` share `list | update | delete`.
+
+## [0.1.1] - 2026-12-02
+
+### Fixed
+- Corrupt tray icon that made the tray panic.
+- `run` no longer starts the tray on Windows; use `webfilter tray`.
+
+### Changed
+- Release builds use a reusable workflow; macOS archives are added after the
+  release is published, so a slow macOS runner no longer blocks it.
+
+## [0.1.0] - 2026-12-02
+
+First release: the Rust rewrite of gowebfilter. Proxy engine (HTTP/1.1 and
+HTTP/2 MITM, CONNECT, SOCKS4/5, transparent, ICAP), filtering addons, image
+and text classifiers, ad blocking, management UI and API, TUN and gateway
+capture, CLI, tray and Windows service.
+
+[Unreleased]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.2...v0.1.3
+[0.1.2]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.1...v0.1.2
+[0.1.1]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/Yjlion/rusty-web-filter/releases/tag/v0.1.0

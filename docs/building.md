@@ -1,9 +1,9 @@
 ---
-title: Building & releasing
+title: Building
 nav_order: 11
 ---
 
-# Building and releasing
+# Building
 {: .no_toc }
 
 1. TOC
@@ -53,23 +53,10 @@ running binary. It needs internet access.
 
 ## Making a release
 
-1. Bump `version` in the root `Cargo.toml` (`[workspace.package]`), and commit.
-2. Tag and push:
-
-   ```bash
-   git tag v0.2.0
-   git push origin v0.2.0
-   ```
-
-`.github/workflows/release.yml` then runs the checks and builds the five
-targets. Each binary is packed with the README, licence and example
-configuration into a `.tar.gz` (or a `.zip` on Windows), and a GitHub Release
-is published with these archives, `SHA256SUMS` and generated release notes.
-The tag must match the `Cargo.toml` version, or the workflow stops.
-
-Tags with a suffix (`v0.2.0-rc.1`) are published as pre-releases. Running
-the workflow by hand (**Actions → Release → Run workflow**) builds the
-archives as workflow artifacts without publishing anything.
+See [Releasing](releasing.html): `scripts/release.sh` bumps the version,
+updates `Cargo.lock` and `CHANGELOG.md`, runs the checks and tags; pushing the
+tag runs `.github/workflows/release.yml`, which builds the five targets and
+publishes the GitHub release.
 
 ## Documentation site
 
