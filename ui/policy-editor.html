@@ -1063,7 +1063,7 @@
           // leaves '' behind even with x-model.number - coerce before send.
           const num = (v, fallback) => { const n = parseFloat(v); return Number.isFinite(n) ? n : fallback; };
           this.policy.text_classifier.threshold = num(this.policy.text_classifier.threshold, 0.8);
-          this.policy.image_classifier.threshold = num(this.policy.image_classifier.threshold, 0.4);
+          this.policy.image_classifier.threshold = num(this.policy.image_classifier.threshold, 0.45);
           this.policy.image_classifier.min_dimension = Math.round(num(this.policy.image_classifier.min_dimension, 100));
           this.policy.text_classifier.censor_languages = (this.censorLangsText || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
 
@@ -1119,7 +1119,7 @@
         }, exclude: [], include_only: [] },
         youtube: { enabled: false, mode: 'blacklist', channels: [], exclude: [], include_only: [], block_home: true, remove_comments: false, remove_recommendations: false },
         text_classifier: { enabled: false, mode: 'block', threshold: 0.8, exclude: [], include_only: [], censor_words: [], censor_languages: [] },
-        image_classifier: { enabled: false, action: 'blur', threshold: 0.4, min_dimension: 100, exclude: [], include_only: [] },
+        image_classifier: { enabled: false, action: 'blur', threshold: 0.45, min_dimension: 100, exclude: [], include_only: [] },
         mitm: { mode: 'exclude', sites: [], ua_mode: 'off', user_agents: [] },
         block_page: { template: 'default', message: '' },
       };

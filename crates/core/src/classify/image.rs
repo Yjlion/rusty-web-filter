@@ -2,7 +2,8 @@
 //! a standard ONNX graph (assets/nsfw224.onnx, rebuilt from the original
 //! fp16 weights by tools/modelbin_to_onnx.py) executed by tract.
 //!
-//! A cheap skin-tone prefilter short-circuits images with almost no skin.
+//! Every image is run through the CNN: the skin-tone prefilter of the Go
+//! version cost recall and saved little (docs/research/classifiers.md).
 //! Animated GIF/WebP are scored on several frames, not just the first.
 
 use std::io::Cursor;
@@ -17,8 +18,10 @@ use crate::metrics;
 
 static MODEL_ONNX: &[u8] = include_bytes!("../../../../assets/nsfw224.onnx");
 const DIM: usize = 224;
-const SEXY_WEIGHT: f64 = 0.5;
-const PREFILTER_SKIN_RATIO: f64 = 0.07;
+/// Share of the `sexy` class counted as NSFW. 0: suggestive images
+/// (lingerie, swimwear) are not what the threshold is tuned for; counting
+/// them lowered precision without raising recall on explicit content.
+pub const SEXY_WEIGHT: f64 = 0.0;
 const MAX_FRAMES: usize = 3;
 const FRAME_STRIDE: usize = 4;
 /// Refuse to decode absurdly large images (decompression bombs).
@@ -104,94 +107,6 @@ pub fn predict(img: &RgbaImage) -> Result<Scores, String> {
     Ok(Scores { drawings: f(0), hentai: f(1), neutral: f(2), porn: f(3), sexy: f(4) })
 }
 
-// ------------------------------------------------------------------ skin prefilter
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct SkinAnalysis {
-    pub skin_ratio: f64,
-    pub largest_share: f64,
-    pub top3_of_skin: f64,
-    pub regions: usize,
-    pub score: f64,
-}
-
-pub fn is_skin(r: u8, g: u8, b: u8) -> bool {
-    let (r, g, b) = (r as i32, g as i32, b as i32);
-    let (maxc, minc) = (r.max(g).max(b), r.min(g).min(b));
-    let a = r > 95 && g > 40 && b > 20 && maxc - minc > 15 && (r - g).abs() > 15 && r > g && r > b;
-    let d = r > 60 && g > 30 && b > 15 && r > g && r > b && (r - g).abs() >= 10;
-    if !a && !d {
-        return false;
-    }
-    let (fr, fg, fb) = (r as f64, g as f64, b as f64);
-    let y = 0.299 * fr + 0.587 * fg + 0.114 * fb;
-    let cb = 128.0 - 0.168736 * fr - 0.331264 * fg + 0.5 * fb;
-    let cr = 128.0 + 0.5 * fr - 0.418688 * fg - 0.081312 * fb;
-    y > 30.0 && (75.0..=130.0).contains(&cb) && (131.0..=178.0).contains(&cr)
-}
-
-fn components(mask: &[bool], w: usize, h: usize) -> Vec<usize> {
-    let mut seen = vec![false; mask.len()];
-    let mut sizes = vec![];
-    let mut stack = Vec::with_capacity(256);
-    for start in 0..mask.len() {
-        if !mask[start] || seen[start] {
-            continue;
-        }
-        seen[start] = true;
-        stack.clear();
-        stack.push(start);
-        let mut size = 0;
-        while let Some(p) = stack.pop() {
-            size += 1;
-            let (px, py) = ((p % w) as i64, (p / w) as i64);
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    let (nx, ny) = (px + dx, py + dy);
-                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
-                        continue;
-                    }
-                    let q = ny as usize * w + nx as usize;
-                    if mask[q] && !seen[q] {
-                        seen[q] = true;
-                        stack.push(q);
-                    }
-                }
-            }
-        }
-        sizes.push(size);
-    }
-    sizes.sort_unstable_by(|a, b| b.cmp(a));
-    sizes
-}
-
-pub fn analyze_skin(img: &RgbaImage) -> SkinAnalysis {
-    let (w, h) = img.dimensions();
-    let scale = (192.0 / w.max(h) as f64).min(1.0);
-    let (dw, dh) = (((w as f64 * scale) as u32).max(1), ((h as f64 * scale) as u32).max(1));
-    let small =
-        if scale < 1.0 { image::imageops::resize(img, dw, dh, image::imageops::FilterType::Triangle) } else { img.clone() };
-    let (w, h) = (small.width() as usize, small.height() as usize);
-    let total = w * h;
-    let mut an = SkinAnalysis::default();
-    if total == 0 {
-        return an;
-    }
-    let mask: Vec<bool> = small.pixels().map(|p| is_skin(p[0], p[1], p[2])).collect();
-    let skin = mask.iter().filter(|m| **m).count();
-    an.skin_ratio = skin as f64 / total as f64;
-    if skin == 0 {
-        return an;
-    }
-    let sizes = components(&mask, w, h);
-    an.regions = sizes.len();
-    an.largest_share = sizes[0] as f64 / total as f64;
-    an.top3_of_skin = sizes.iter().take(3).sum::<usize>() as f64 / skin as f64;
-    let base = ((an.skin_ratio - 0.12) / 0.38).clamp(0.0, 1.0);
-    an.score = (base * (0.45 + 0.55 * an.top3_of_skin)).clamp(0.0, 1.0);
-    an
-}
-
 // ------------------------------------------------------------------ decoding + scoring
 
 /// Decode a still image, or up to a few frames of an animation.
@@ -226,19 +141,27 @@ pub fn decode_frames(bytes: &[u8]) -> Option<Vec<RgbaImage>> {
             let img = reader.decode().ok()?;
             dims_ok(img.width(), img.height()).then(|| vec![img.to_rgba8()])
         }
-        _ => {
-            let mut r = reader;
-            r.limits({
-                let mut l = image::Limits::default();
-                l.max_image_width = Some(20_000);
-                l.max_image_height = Some(20_000);
-                l.max_alloc = Some(MAX_PIXELS * 4);
-                l
-            });
-            let img: DynamicImage = r.decode().ok()?;
-            Some(vec![img.to_rgba8()])
-        }
+        _ => decode_limited(reader).map(|img| vec![img]),
     }
+}
+
+fn decode_limited(mut reader: image::ImageReader<Cursor<&[u8]>>) -> Option<RgbaImage> {
+    reader.limits({
+        let mut l = image::Limits::default();
+        l.max_image_width = Some(20_000);
+        l.max_image_height = Some(20_000);
+        l.max_alloc = Some(MAX_PIXELS * 4);
+        l
+    });
+    let img: DynamicImage = reader.decode().ok()?;
+    Some(img.to_rgba8())
+}
+
+/// Decode a still image or the first frame of an animation, with the same
+/// size limits as classification (for building a replacement image).
+pub fn decode_first(bytes: &[u8]) -> Option<RgbaImage> {
+    let format = image::guess_format(bytes).ok()?;
+    decode_limited(image::ImageReader::with_format(Cursor::new(bytes), format))
 }
 
 /// Up to `k` indices spread evenly over `0..n`, first and last included.
@@ -256,11 +179,7 @@ pub fn score_detailed(bytes: &[u8]) -> Option<Scores> {
     let frames = decode_frames(bytes)?;
     let mut best: Option<Scores> = None;
     for f in &frames {
-        let s = if analyze_skin(f).skin_ratio < PREFILTER_SKIN_RATIO {
-            Scores { neutral: 1.0, ..Default::default() }
-        } else {
-            predict(f).ok()?
-        };
+        let s = predict(f).ok()?;
         if best.is_none_or(|b| s.nsfw() > b.nsfw()) {
             best = Some(s);
         }
@@ -322,9 +241,10 @@ mod tests {
         let td = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/testdata/");
         let nude = score_detailed(&std::fs::read(format!("{td}nude.jpg")).unwrap()).unwrap();
         let scene = score_detailed(&std::fs::read(format!("{td}scene.jpg")).unwrap()).unwrap();
-        // Same expectation as the original: the nude photo scores clearly
-        // higher (Go engine: 0.145 vs 0.000).
-        assert!(nude.nsfw() > 0.05 && nude.nsfw() > scene.nsfw() * 10.0, "{nude:?} vs {scene:?}");
+        // The nude photo scores higher (about 0.11 vs 0.07). Without the skin
+        // prefilter the landscape is no longer forced to 0, so the gap is
+        // smaller than in the Go version (0.145 vs 0.000).
+        assert!(nude.nsfw() > 0.05 && nude.nsfw() > scene.nsfw() * 1.3, "{nude:?} vs {scene:?}");
         assert!(score(b"not an image").is_none());
     }
 
@@ -366,14 +286,5 @@ mod tests {
         assert_eq!(SCORES.get(&cache_key(&nude)), Some(Some(first)));
         assert_eq!(score(&nude), Some(first));
         assert_eq!(score(b"not an image"), None, "failures are cached as None, not panics");
-    }
-
-    #[test]
-    fn skin() {
-        assert!(is_skin(224, 172, 140));
-        assert!(!is_skin(30, 90, 200));
-        let img = RgbaImage::from_pixel(50, 50, image::Rgba([224, 172, 140, 255]));
-        let a = analyze_skin(&img);
-        assert!(a.skin_ratio > 0.99 && a.regions == 1);
     }
 }
