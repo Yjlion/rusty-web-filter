@@ -5,6 +5,7 @@
 //! Every image is run through the CNN: the skin-tone prefilter of the Go
 //! version cost recall and saved little (docs/research/classifiers.md).
 //! Animated GIF/WebP are scored on several frames, not just the first.
+//! AVIF goes through `classify::avif` (pure Rust).
 
 use std::io::Cursor;
 use std::sync::{LazyLock, OnceLock};
@@ -111,6 +112,9 @@ pub fn predict(img: &RgbaImage) -> Result<Scores, String> {
 
 /// Decode a still image, or up to a few frames of an animation.
 pub fn decode_frames(bytes: &[u8]) -> Option<Vec<RgbaImage>> {
+    if super::avif::is_avif(bytes) {
+        return super::avif::decode(bytes, MAX_PIXELS).map(|img| vec![img]);
+    }
     let format = image::guess_format(bytes).ok()?;
     let reader = image::ImageReader::with_format(Cursor::new(bytes), format);
     let dims_ok = |w: u32, h: u32| (w as u64) * (h as u64) <= MAX_PIXELS && w > 0 && h > 0;
@@ -160,6 +164,9 @@ fn decode_limited(mut reader: image::ImageReader<Cursor<&[u8]>>) -> Option<RgbaI
 /// Decode a still image or the first frame of an animation, with the same
 /// size limits as classification (for building a replacement image).
 pub fn decode_first(bytes: &[u8]) -> Option<RgbaImage> {
+    if super::avif::is_avif(bytes) {
+        return super::avif::decode(bytes, MAX_PIXELS);
+    }
     let format = image::guess_format(bytes).ok()?;
     decode_limited(image::ImageReader::with_format(Cursor::new(bytes), format))
 }
@@ -193,8 +200,9 @@ pub fn score(bytes: &[u8]) -> Option<f64> {
     SCORES.get_with(cache_key(bytes), || score_detailed(bytes).map(|s| s.nsfw()))
 }
 
-/// Score and record the classifier metric against `threshold`.
-pub fn is_nsfw(bytes: &[u8], threshold: f64) -> bool {
+/// Score and record the classifier metric against `threshold`; None when
+/// the image cannot be decoded.
+pub fn score_observed(bytes: &[u8], threshold: f64) -> Option<f64> {
     let started = Instant::now();
     let s = score(bytes);
     let result = match s {
@@ -203,7 +211,12 @@ pub fn is_nsfw(bytes: &[u8], threshold: f64) -> bool {
         Some(_) => metrics::RESULT_CLEAN,
     };
     metrics::observe_classifier("image", started, result);
-    s.is_some_and(|v| v >= threshold)
+    s
+}
+
+/// Score and record the classifier metric against `threshold`.
+pub fn is_nsfw(bytes: &[u8], threshold: f64) -> bool {
+    score_observed(bytes, threshold).is_some_and(|v| v >= threshold)
 }
 
 #[cfg(test)]

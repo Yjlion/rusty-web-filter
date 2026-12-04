@@ -46,7 +46,7 @@ measured: see [Image evaluation](#image-evaluation-december-2026) and
 | Input | stretched to 224×224 (aspect ratio not kept, no crop), RGB in [0,1], no mean/std normalisation |
 | Output | 5 classes; score = porn + hentai (the `sexy` class is not counted); default threshold 0.45 |
 | Prefilter | none: every decoded image runs through the CNN (the Go version's skin prefilter was removed, see below) |
-| Formats | JPEG, PNG, GIF, WebP via `image` 0.25; up to 3 frames sampled from the first 12 of an animation. AVIF and others are not decoded and pass (fail-open) |
+| Formats | JPEG, PNG, GIF, WebP via `image` 0.25; up to 3 frames sampled from the first 12 of an animation. AVIF (still, reduced still-picture header) via `avif-parse` + `rav1d` (`classify/avif.rs`). Others are undecodable and pass unless the policy sets `block_undecodable` |
 | Concurrency | `Semaphore` sized to CPU count, work in `spawn_blocking` |
 | Caching | scores cached by content hash (`moka`, 8192 entries, 1 h) |
 
@@ -151,6 +151,39 @@ precision 0.953, recall 0.960, 4.8 % SFW and 58 % suggestive flagged. Findings:
   fixtures keep a low threshold (0.05).
 - Marqo ViT-Tiny@384 on the same data: AUC 0.999, 1 % SFW flagged at 0.4,
   but 479 ms per image (3.3x) and 82 % of suggestive images flagged. Dropped.
+
+## Real sites (December 2026)
+
+Thumbnails from the xvideos homepage, an xvideos category page and the xnxx
+homepage (pornhub.com showed an age-verification wall to the test IP), fetched
+with the page as `Referer`, scored as originals:
+
+| Page | Images | AVIF | Flagged at 0.45 (decodable) |
+|---|---|---|---|
+| xvideos home | 72 | 16 | 38 / 55 |
+| xvideos category | 61 | 9 | 43 / 51 |
+| xnxx home | 80 | 30 | 45 / 50 |
+
+The unflagged decodable images are mostly logos and `mozaique_listing.jpg`
+sprite sheets (a grid of video frames scores 0.004-0.40 squeezed to 224 px;
+tiling sprites before scoring is a possible next step). Before AVIF support
+20-38 % of thumbnails were never checked. Hover previews (`preview.mp4`,
+60 on the xvideos homepage) are video, which the model cannot score; site
+escalation (`escalate_after`) blocks them once a page has shown enough
+flagged images.
+
+Replayed through the proxy (threshold 0.45, `escalate_after` 10, up to 60
+images per page): xvideos home 51 of 60 images replaced (the rest: logos and
+5 JPEGs scored clean before escalation), category page 58 of 60, xnxx 59 of
+60; every preview `403`.
+
+**rav1d robustness.** 5,000 random mutations of 65 real AVIFs: with one
+frame context (`n_threads` 1) 2,044 (41 %) aborted the process. A tile decode
+error makes rav1d 1.1's single-context error path unwrap a frame header it
+has already released, inside its `extern "C"` API (which cannot unwind). Two
+frame contexts take the threaded path, which returns the error. Streams are
+also checked before decoding (`valid_obu_stream`): well-formed OBUs and a
+reduced still-picture sequence header (65 of 65 real files use one).
 
 ## Text evaluation (December 2026)
 
@@ -257,9 +290,9 @@ Better for text:
 3. **Verdict cache** (done): scores are cached by SHA-256 of the image bytes
    and a model id in a bounded `moka` cache; the policy threshold is applied
    outside it.
-4. **AVIF**: `image`'s AVIF decoder needs the C `dav1d`; [`zenavif`](https://docs.rs/crate/zenavif/latest)
-   is pure Rust (on `rav1d`). Add it behind a feature, and decide whether
-   undecodable images should fail closed for strict policies.
+4. **AVIF** (done): `avif-parse` (MPL-2.0) + `rav1d` (BSD-2) through its
+   dav1d C API; `zenavif` was not used (AGPL). Undecodable images can fail
+   closed per policy (`block_undecodable`). See [Real sites](#real-sites-december-2026).
 5. **Pre-convert models to NNEF** at build time to cut start-up and binary
    size (see [Optimisation](optimizations.html)).
 6. **Reproducible text model** as above.
