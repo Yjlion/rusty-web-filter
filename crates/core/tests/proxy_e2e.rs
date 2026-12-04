@@ -87,6 +87,41 @@ async fn https_mitm_h1_and_h2() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn mitm_tls_sessions_resume() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let origin = https_origin(Arc::new(|_| text("resumed?"))).await;
+    let h = Harness::new(vec![blocking_policy()]).await;
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(h.rt.leaf_issuer.ca().cert_der.clone()).unwrap();
+    let mut cfg = rustls::ClientConfig::builder_with_provider(webfilter_core::certs::crypto_provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(cfg));
+    let mut kinds = vec![];
+    for _ in 0..2 {
+        let mut tcp = tokio::net::TcpStream::connect(h.proxy_addr).await.unwrap();
+        let port = origin.port();
+        tcp.write_all(format!("CONNECT localhost:{port} HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n").as_bytes()).await.unwrap();
+        let mut head = vec![0u8; 256];
+        let n = tcp.read(&mut head).await.unwrap();
+        assert!(String::from_utf8_lossy(&head[..n]).contains(" 200"), "CONNECT refused");
+        let name = rustls_pki_types::ServerName::try_from("localhost").unwrap();
+        let mut tls = connector.connect(name, tcp).await.unwrap();
+        kinds.push(tls.get_ref().1.handshake_kind());
+        // Read a response so the TLS 1.3 session ticket arrives.
+        tls.write_all(format!("GET / HTTP/1.1\r\nHost: localhost:{port}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+        let mut body = vec![];
+        tls.read_to_end(&mut body).await.ok();
+        let body = String::from_utf8_lossy(&body);
+        assert!(body.contains("resumed?"), "{body}");
+    }
+    assert_eq!(kinds, [Some(rustls::HandshakeKind::Full), Some(rustls::HandshakeKind::Resumed)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn mitm_excluded_host_is_spliced_and_host_gated() {
     let origin = https_origin(Arc::new(|_| text("direct"))).await;
     let mut p = blocking_policy();

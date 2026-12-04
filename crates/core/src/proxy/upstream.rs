@@ -380,8 +380,17 @@ impl rustls::client::danger::ServerCertVerifier for DynamicVerifier {
     }
 }
 
-/// Client TLS config for upstream origins. `alpn` empty = no ALPN.
+/// Client TLS config for upstream origins. `alpn` empty = no ALPN. Shared
+/// per ALPN list so its session cache lets reconnects resume; the verifier
+/// reads the current trust settings on every handshake.
 pub fn client_tls_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
+    static CONFIGS: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<Vec<Vec<u8>>, Arc<rustls::ClientConfig>>>> =
+        std::sync::LazyLock::new(Default::default);
+    let key: Vec<Vec<u8>> = alpn.iter().map(|p| p.to_vec()).collect();
+    CONFIGS.lock().entry(key).or_insert_with(|| new_client_tls_config(alpn)).clone()
+}
+
+fn new_client_tls_config(alpn: &[&[u8]]) -> Arc<rustls::ClientConfig> {
     let mut c = rustls::ClientConfig::builder_with_provider(crate::certs::crypto_provider())
         .with_safe_default_protocol_versions()
         .expect("protocol versions")

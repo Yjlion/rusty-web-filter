@@ -528,8 +528,14 @@ impl Engine {
             alpn.push(b"http/1.1");
         }
         let name = sni.clone().unwrap_or_else(|| host.clone());
-        let cfg = crate::certs::server_tls_config(self.rt.leaf_issuer.clone(), &name, &alpn);
-        let tls = match tokio::time::timeout(Duration::from_secs(30), start.into_stream(Arc::new(cfg))).await {
+        // With SNI the shared config resolves the leaf and lets browsers
+        // resume sessions; without it the leaf name is per connection.
+        let cfg = if sni.is_some() {
+            self.rt.leaf_issuer.shared_server_config(&alpn)
+        } else {
+            Arc::new(crate::certs::server_tls_config(self.rt.leaf_issuer.clone(), &name, &alpn))
+        };
+        let tls = match tokio::time::timeout(Duration::from_secs(30), start.into_stream(cfg)).await {
             Ok(Ok(t)) => t,
             Ok(Err(e)) => {
                 tracing::debug!("mitm handshake {name}: {e}");

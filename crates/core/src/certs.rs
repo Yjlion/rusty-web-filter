@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration as StdDuration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration as StdDuration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use parking_lot::RwLock;
@@ -231,17 +232,36 @@ impl Ca {
 /// leaf key (generated per process) so issuance is a single signature.
 pub struct LeafIssuer {
     ca: RwLock<Arc<Ca>>,
+    /// Bumped by `set_ca`; part of the cache key so a leaf signed by the old
+    /// CA while the swap happens is never served afterwards.
+    ca_generation: AtomicU64,
     leaf_key: KeyPair,
     signing_key: Arc<dyn rustls::sign::SigningKey>,
-    cache: RwLock<HashMap<String, (Arc<CertifiedKey>, Instant)>>,
+    /// Concurrent handshakes for a new host sign one leaf, not one each.
+    cache: moka::sync::Cache<(u64, String), Arc<CertifiedKey>>,
+    /// Server configs shared by every SNI connection with the same ALPN
+    /// list, so their session cache and ticket keys enable resumption.
+    configs: parking_lot::Mutex<HashMap<Vec<Vec<u8>>, Arc<rustls::ServerConfig>>>,
 }
+
+const LEAF_CACHE_CAPACITY: u64 = 10_000;
 
 impl LeafIssuer {
     pub fn new(ca: Arc<Ca>) -> Result<LeafIssuer> {
         let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)?;
         let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
         let signing_key = rustls::crypto::ring::sign::any_supported_type(&der).map_err(|e| anyhow!("leaf key: {e}"))?;
-        Ok(LeafIssuer { ca: RwLock::new(ca), leaf_key, signing_key, cache: RwLock::new(HashMap::new()) })
+        // Re-issue an hour before expiry so a cached leaf never serves stale.
+        let ttl = StdDuration::from_secs((LEAF_VALIDITY - Duration::hours(1)).whole_seconds() as u64);
+        let cache = moka::sync::Cache::builder().max_capacity(LEAF_CACHE_CAPACITY).time_to_live(ttl).build();
+        Ok(LeafIssuer {
+            ca: RwLock::new(ca),
+            ca_generation: AtomicU64::new(0),
+            leaf_key,
+            signing_key,
+            cache,
+            configs: parking_lot::Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn ca(&self) -> Arc<Ca> {
@@ -250,31 +270,43 @@ impl LeafIssuer {
 
     /// Swap in a different CA (after an import); drops every cached leaf.
     pub fn set_ca(&self, ca: Arc<Ca>) {
-        *self.ca.write() = ca;
+        let mut cur = self.ca.write();
+        *cur = ca;
+        self.ca_generation.fetch_add(1, Ordering::AcqRel);
+        drop(cur);
         self.clear();
     }
 
     pub fn clear(&self) {
-        self.cache.write().clear();
+        self.cache.invalidate_all();
+        // Fresh configs: sessions resumed under the old CA are dropped too.
+        self.configs.lock().clear();
+    }
+
+    /// The shared server config for connections that send SNI, offering
+    /// `alpn` (the leaf is picked per handshake from the SNI).
+    pub fn shared_server_config(self: &Arc<Self>, alpn: &[&[u8]]) -> Arc<rustls::ServerConfig> {
+        let key: Vec<Vec<u8>> = alpn.iter().map(|p| p.to_vec()).collect();
+        self.configs
+            .lock()
+            .entry(key)
+            .or_insert_with(|| {
+                let mut cfg = server_tls_config(self.clone(), "", alpn);
+                cfg.session_storage = rustls::server::ServerSessionMemoryCache::new(4096);
+                match rustls::crypto::ring::Ticketer::new() {
+                    Ok(t) => cfg.ticketer = t,
+                    Err(e) => tracing::warn!("certs: no TLS session tickets: {e}"),
+                }
+                Arc::new(cfg)
+            })
+            .clone()
     }
 
     /// A (cached) leaf for `host` - a DNS name or IP literal.
     pub fn certificate_for(&self, host: &str) -> Result<Arc<CertifiedKey>> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
-        if let Some((ck, exp)) = self.cache.read().get(&host)
-            && Instant::now() < *exp
-        {
-            return Ok(ck.clone());
-        }
-        let ck = Arc::new(self.issue(&host)?);
-        // Re-issue an hour before expiry so a cached leaf never serves stale.
-        let expires = Instant::now() + StdDuration::from_secs((LEAF_VALIDITY - Duration::hours(1)).whole_seconds() as u64);
-        let mut cache = self.cache.write();
-        if cache.len() > 10_000 {
-            cache.clear();
-        }
-        cache.insert(host, (ck.clone(), expires));
-        Ok(ck)
+        let generation = self.ca_generation.load(Ordering::Acquire);
+        self.cache.try_get_with((generation, host.clone()), || self.issue(&host).map(Arc::new)).map_err(|e| anyhow!("{e:#}"))
     }
 
     fn issue(&self, host: &str) -> Result<CertifiedKey> {
@@ -286,7 +318,8 @@ impl LeafIssuer {
             Ok(ip) => SanType::IpAddress(ip),
             Err(_) => SanType::DnsName(host.try_into().map_err(|e| anyhow!("invalid hostname {host:?}: {e}"))?),
         }];
-        params.key_usages = vec![KeyUsagePurpose::DigitalSignature, KeyUsagePurpose::KeyEncipherment];
+        // ECDSA leaf: signatures only (KeyEncipherment is for RSA key transport).
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let now = OffsetDateTime::now_utc();
         params.not_before = now - CLOCK_SKEW;
@@ -387,6 +420,30 @@ mod tests {
         assert!(format!("{:?}", san.value).contains("example.com"));
         assert!(Arc::ptr_eq(&leaf, &issuer.certificate_for("example.com").unwrap()));
         issuer.certificate_for("192.168.1.10").unwrap();
+    }
+
+    #[test]
+    fn concurrent_handshakes_sign_one_leaf() {
+        let dir = tempfile::tempdir().unwrap();
+        let issuer = Arc::new(LeafIssuer::new(Arc::new(Ca::load_or_create(dir.path()).unwrap())).unwrap());
+        let leaves: Vec<_> = (0..8)
+            .map(|_| {
+                let i = issuer.clone();
+                std::thread::spawn(move || i.certificate_for("burst.example").unwrap())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert!(leaves.iter().all(|l| Arc::ptr_eq(l, &leaves[0])), "one leaf shared by all");
+        // A CA swap never serves a leaf from the old CA.
+        let other = tempfile::tempdir().unwrap();
+        issuer.set_ca(Arc::new(Ca::load_or_create(other.path()).unwrap()));
+        assert!(!Arc::ptr_eq(&leaves[0], &issuer.certificate_for("burst.example").unwrap()));
+        let a = issuer.shared_server_config(&[b"h2"]);
+        assert!(Arc::ptr_eq(&a, &issuer.shared_server_config(&[b"h2"])));
+        assert!(!Arc::ptr_eq(&a, &issuer.shared_server_config(&[b"http/1.1"])));
+        assert!(a.ticketer.enabled());
     }
 
     #[test]
