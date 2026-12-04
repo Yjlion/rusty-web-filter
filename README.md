@@ -154,9 +154,10 @@ cargo clippy --workspace --all-targets
 Release builds: `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`
 give fully static binaries; Windows release builds should use the MSVC
 target, which embeds `wintun.dll` (GNU builds need `wintun.dll` beside the
-exe). `.github/workflows/ci.yml` builds all of them; pushing a `v*` tag runs
-`.github/workflows/release.yml`, which publishes archives and `SHA256SUMS`
-as a GitHub Release (see [docs/building.md](docs/building.md)).
+exe). `.github/workflows/ci.yml` builds all of them. Releases are cut with
+`scripts/release.sh` and published by `.github/workflows/release.yml` (archives,
+`SHA256SUMS`, notes from [CHANGELOG.md](CHANGELOG.md)); see
+[docs/releasing.md](docs/releasing.md).
 
 Screenshots in `screenshots/` are produced by `scripts/screenshots.cjs`.
 

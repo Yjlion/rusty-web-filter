@@ -20,28 +20,56 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the tag must be checked against main's history
       - id: version
-        name: Resolve version (tag must match Cargo.toml)
+        name: Resolve version (tag, Cargo.toml and Cargo.lock must agree)
         shell: bash
         run: |
           cargo_version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)
+          for crate in webfilter webfilter-core; do
+            lock_version=$(grep -A1 "^name = \"$crate\"$" Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+            if [[ "$lock_version" != "$cargo_version" ]]; then
+              echo "::error::Cargo.lock has $crate $lock_version but Cargo.toml says $cargo_version. Run 'cargo update -w' and commit Cargo.lock (docs/releasing.md)."
+              exit 1
+            fi
+          done
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            tag_version="${GITHUB_REF_NAME#v}"
-            if [[ "$tag_version" != "$cargo_version" && "${tag_version%%-*}" != "$cargo_version" ]]; then
-              echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo_version"
+            if [[ "${GITHUB_REF_NAME#v}" != "$cargo_version" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match Cargo.toml version $cargo_version. Delete the tag (and any GitHub release made for it), bump with scripts/release.sh, then tag again (docs/releasing.md)."
+              exit 1
+            fi
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Tag $GITHUB_REF_NAME points at $GITHUB_SHA, which is not on main."
               exit 1
             fi
             echo "version=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
           else
             echo "version=v$cargo_version-dev" >> "$GITHUB_OUTPUT"
           fi
+      - name: Release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          v="${{ steps.version.outputs.version }}"; v="${v#v}"
+          awk -v v="$v" 'index($0, "## [" v "]") == 1 {f=1; next} /^## \[/ {f=0} f' CHANGELOG.md > notes.md
+          if [[ "$GITHUB_REF_TYPE" == "tag" && -z "$(tr -d '[:space:]' < notes.md)" ]]; then
+            echo "::error::CHANGELOG.md has no section for $v"
+            exit 1
+          fi
+          cat notes.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: notes.md
+          if-no-files-found: ignore
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
+      - run: cargo test --workspace --locked
 
   build:
     needs: check
@@ -82,13 +110,18 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: dist
+          pattern: webfilter-*
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-notes
       - name: Checksums
         # macOS archives may already exist; publish-macos uploads them.
         run: cd dist && rm -f -- *apple-darwin* && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          body_path: notes.md
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
 
