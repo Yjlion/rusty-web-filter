@@ -5413,7 +5413,7 @@ dependencies = [
 
 [[package]]
 name = "webfilter"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5433,7 +5433,7 @@ dependencies = [
 
 [[package]]
 name = "webfilter-core"
-version = "0.1.4"
+version = "0.1.5"
 dependencies = [
  "adblock",
  "anyhow",
