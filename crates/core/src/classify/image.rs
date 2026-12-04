@@ -6,10 +6,11 @@
 //! Animated GIF/WebP are scored on several frames, not just the first.
 
 use std::io::Cursor;
-use std::sync::OnceLock;
-use std::time::Instant;
+use std::sync::{LazyLock, OnceLock};
+use std::time::{Duration, Instant};
 
 use image::{AnimationDecoder, DynamicImage, ImageFormat, RgbaImage};
+use sha2::{Digest, Sha256};
 use tract_onnx::prelude::*;
 
 use crate::metrics;
@@ -22,6 +23,21 @@ const MAX_FRAMES: usize = 3;
 const FRAME_STRIDE: usize = 4;
 /// Refuse to decode absurdly large images (decompression bombs).
 const MAX_PIXELS: u64 = 40_000_000;
+/// Identifies the embedded model in score-cache keys, so a model change
+/// never serves a score computed by another model.
+const MODEL_ID: &[u8] = b"gantman-mobilenetv2-224";
+
+/// Scores by SHA-256 of the image bytes. Thumbnails, sprites and avatars
+/// repeat constantly; the policy threshold is applied outside the cache.
+static SCORES: LazyLock<moka::sync::Cache<[u8; 32], Option<f64>>> =
+    LazyLock::new(|| moka::sync::Cache::builder().max_capacity(8192).time_to_live(Duration::from_secs(3600)).build());
+
+fn cache_key(bytes: &[u8]) -> [u8; 32] {
+    let mut h = Sha256::new();
+    h.update(MODEL_ID);
+    h.update(bytes);
+    h.finalize().into()
+}
 
 type Plan = std::sync::Arc<TypedRunnableModel>;
 
@@ -252,9 +268,10 @@ pub fn score_detailed(bytes: &[u8]) -> Option<Scores> {
     best
 }
 
-/// NSFW score in [0,1] (CPU-heavy: call from a blocking context).
+/// NSFW score in [0,1] (CPU-heavy: call from a blocking context). Cached
+/// by content hash; concurrent calls for the same bytes run the model once.
 pub fn score(bytes: &[u8]) -> Option<f64> {
-    score_detailed(bytes).map(|s| s.nsfw())
+    SCORES.get_with(cache_key(bytes), || score_detailed(bytes).map(|s| s.nsfw()))
 }
 
 /// Score and record the classifier metric against `threshold`.
@@ -336,6 +353,19 @@ mod tests {
         let animated = score(&gif).unwrap();
         let still = score(&std::fs::read(format!("{td}scene.jpg")).unwrap()).unwrap();
         assert!(animated > still + 0.02, "animated {animated} vs first frame alone {still}");
+    }
+
+    #[test]
+    fn repeated_image_is_scored_once() {
+        let td = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/testdata/");
+        let mut nude = std::fs::read(format!("{td}nude.jpg")).unwrap();
+        // Unique bytes (trailing data after EOI) so other tests cannot warm the cache.
+        nude.extend_from_slice(b"repeated_image_is_scored_once");
+        assert!(!SCORES.contains_key(&cache_key(&nude)));
+        let first = score(&nude).unwrap();
+        assert_eq!(SCORES.get(&cache_key(&nude)), Some(Some(first)));
+        assert_eq!(score(&nude), Some(first));
+        assert_eq!(score(b"not an image"), None, "failures are cached as None, not panics");
     }
 
     #[test]
