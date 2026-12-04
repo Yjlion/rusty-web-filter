@@ -26,9 +26,24 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 - Proxy listeners cap concurrent client connections (4096) and close
   connections that do not send request headers within 30 s (slowloris).
 
+### Changed
+- Image classifier defaults, measured on a labelled set (ROC-AUC 0.979 ->
+  0.996): every image now runs through the model (the skin-tone prefilter
+  skipped real nudity and saved little time), the `sexy` class no longer
+  counts toward the score, and the default threshold is 0.45 (was 0.4). At
+  the new default 2.2 % of safe photos are flagged instead of 4.8 %, recall
+  rises from 96 % to 97 %, and fewer lingerie/swimwear images are blurred
+  (46 % instead of 58 %). Policies that set `threshold` keep it.
+- Image blur: much stronger and the same at any size (thumbnails stayed
+  recognisable), desaturated, keeps transparency (PNG), and a flagged image
+  that cannot be re-encoded is replaced by the checkerboard instead of being
+  passed through.
+
 ### Tools
-- `examples/eval_images.rs` and `tools/timm_to_onnx.py`: an evaluation
-  harness for image classifiers (ROC-AUC, precision/recall, latency).
+- `examples/eval_images.rs`: an evaluation harness for the image classifier
+  (ROC-AUC, precision/recall, latency).
+- `examples/eval_text.rs` and `tools/hf_text_to_onnx.py`: compare the text
+  classifier with a BERT-family model exported to ONNX.
 
 ## [0.1.3] - 2026-12-03
 
