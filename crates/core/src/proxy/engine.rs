@@ -32,6 +32,8 @@ use crate::state::{Runtime, should_splice};
 /// Bodies larger than this are streamed through uninspected.
 pub const MAX_INSPECT_BYTES: usize = 24 << 20;
 const MAX_REQUEST_BODY: usize = 1 << 20;
+/// A client must finish sending request headers this soon (slowloris).
+pub const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const HOP_BY_HOP: &[&str] = &[
     "connection",
@@ -254,6 +256,8 @@ impl Engine {
             async move { Ok::<_, Infallible>(engine.handle(c, None, req).await) }
         });
         let res = hyper::server::conn::http1::Builder::new()
+            .timer(hyper_util::rt::TokioTimer::new())
+            .header_read_timeout(HEADER_READ_TIMEOUT)
             .preserve_header_case(true)
             .title_case_headers(false)
             .serve_connection(TokioIo::new(io), svc)
@@ -277,7 +281,7 @@ impl Engine {
             async move { Ok::<_, Infallible>(engine.handle(c, Some(t), req).await) }
         });
         let mut b = hyper_util::server::conn::auto::Builder::new(TokioExecutor::new());
-        b.http1().preserve_header_case(true);
+        b.http1().timer(hyper_util::rt::TokioTimer::new()).header_read_timeout(HEADER_READ_TIMEOUT).preserve_header_case(true);
         b.http2().max_concurrent_streams(250).max_header_list_size(upstream::MAX_HEADER_LIST_SIZE);
         if let Err(e) = b.serve_connection_with_upgrades(TokioIo::new(io), svc).await {
             tracing::debug!("tunnel http: {e}");
