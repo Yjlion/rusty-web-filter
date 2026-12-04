@@ -148,19 +148,117 @@ pub fn filter_inline(body: &[u8], cfg: &ImageClassifierConfig) -> Option<Vec<u8>
 
 pub struct ImageClassifier;
 
-fn applies(f: &Flow) -> Option<ImageClassifierConfig> {
+/// Image formats the classifier cannot score by design (vector, icons):
+/// never treated as "undecodable" for `block_undecodable`.
+fn unscorable_by_design(ct: &str) -> bool {
+    ct.starts_with("image/svg") || ct.starts_with("image/x-icon") || ct.starts_with("image/vnd.microsoft.icon")
+}
+
+fn policy_cfg(f: &Flow) -> Option<&ImageClassifierConfig> {
     if f.exempt() {
         return None;
     }
     let cfg = &f.policy.as_ref()?.image_classifier;
-    if !cfg.enabled {
-        return None;
-    }
+    (cfg.enabled && in_url_scope(&f.host(), f.url.as_str(), &cfg.exclude, &cfg.include_only)).then_some(cfg)
+}
+
+fn applies(f: &Flow) -> Option<ImageClassifierConfig> {
+    let cfg = policy_cfg(f)?;
     let ct = f.response.as_ref()?.content_type();
-    if !(ct.starts_with("image/") || SCANNABLE.iter().any(|p| ct.starts_with(p))) {
-        return None;
+    (ct.starts_with("image/") || SCANNABLE.iter().any(|p| ct.starts_with(p))).then(|| cfg.clone())
+}
+
+/// Whether a request is for an image (before the response is known).
+fn is_image_request(f: &Flow) -> bool {
+    let h = |name: &str| f.req_headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    if h("sec-fetch-dest") == "image" || h("accept").starts_with("image/") {
+        return true;
     }
-    in_url_scope(&f.host(), f.url.as_str(), &cfg.exclude, &cfg.include_only).then(|| cfg.clone())
+    let path = f.url.path().to_ascii_lowercase();
+    [".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".bmp"].iter().any(|e| path.ends_with(e))
+}
+
+// ------------------------------------------------------------ site escalation
+
+/// Of the images scored on a site, at least this share must be flagged
+/// before it escalates (on top of `escalate_after`): an image-heavy clean
+/// site (2 % false positives at the default threshold) never gets there,
+/// adult tube sites run at 70-90 %.
+const ESCALATE_MIN_SHARE: f64 = 0.25;
+/// Escalation lasts while the site keeps being used, and ends this long
+/// after the last image from it.
+const ESCALATE_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
+
+#[derive(Default)]
+struct SiteCounts {
+    scored: std::sync::atomic::AtomicU32,
+    flagged: std::sync::atomic::AtomicU32,
+}
+
+/// Per (client, site) image verdict counts.
+static SITES: LazyLock<moka::sync::Cache<(String, String), Arc<SiteCounts>>> =
+    LazyLock::new(|| moka::sync::Cache::builder().max_capacity(10_000).time_to_idle(ESCALATE_IDLE).build());
+
+/// The site a request belongs to: the host of the page that loaded it
+/// (`Referer`), else its own host. Thumbnails and previews come from CDN
+/// hosts; the page is what matters.
+fn site_of(f: &Flow) -> String {
+    f.req_headers
+        .get(http::header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|r| url::Url::parse(r).ok())
+        .and_then(|u| u.host_str().map(crate::proxy::matching::normalize_host))
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| f.host())
+}
+
+fn record_verdict(client: &str, site: &str, flagged: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let c = SITES.get_with((client.to_string(), site.to_string()), Default::default);
+    c.scored.fetch_add(1, Relaxed);
+    if flagged {
+        c.flagged.fetch_add(1, Relaxed);
+    }
+}
+
+fn escalated(client: &str, site: &str, after: i64) -> bool {
+    use std::sync::atomic::Ordering::Relaxed;
+    if after <= 0 {
+        return false;
+    }
+    SITES.get(&(client.to_string(), site.to_string())).is_some_and(|c| {
+        let (flagged, scored) = (c.flagged.load(Relaxed) as f64, c.scored.load(Relaxed) as f64);
+        flagged >= after as f64 && flagged >= scored * ESCALATE_MIN_SHARE
+    })
+}
+
+/// Outcome for one image response.
+enum Verdict {
+    Skipped(&'static str),
+    Clean(f64),
+    Flagged(f64),
+    Undecodable,
+    Escalated,
+}
+
+fn judge_image(body: &[u8], ct: &str, cfg: &ImageClassifierConfig, escalated: bool) -> Verdict {
+    if body.len() < MIN_IMAGE_BYTES {
+        return Verdict::Skipped("under 1 KiB");
+    }
+    if too_small(body, cfg.min_dimension) {
+        return Verdict::Skipped("under min_dimension");
+    }
+    if escalated {
+        return Verdict::Escalated;
+    }
+    if unscorable_by_design(ct) {
+        return Verdict::Skipped("vector or icon");
+    }
+    match crate::classify::image::score_observed(body, cfg.threshold) {
+        None => Verdict::Undecodable,
+        Some(s) if s >= cfg.threshold => Verdict::Flagged(s),
+        Some(s) => Verdict::Clean(s),
+    }
 }
 
 #[async_trait]
@@ -169,26 +267,78 @@ impl Addon for ImageClassifier {
         "image_classifier"
     }
 
+    async fn on_request(&self, f: &mut Flow) {
+        if policy_cfg(f).is_none() || !is_image_request(f) {
+            return;
+        }
+        // Make the origin send the whole image so it can be inspected: a 304
+        // would let the browser show a copy it cached unfiltered (before the
+        // filter was on, under an exemption, at a higher threshold), and a
+        // partial 206 body cannot be decoded.
+        for h in [
+            http::header::IF_NONE_MATCH,
+            http::header::IF_MODIFIED_SINCE,
+            http::header::IF_MATCH,
+            http::header::IF_UNMODIFIED_SINCE,
+            http::header::IF_RANGE,
+            http::header::RANGE,
+        ] {
+            f.req_headers.remove(h);
+        }
+    }
+
     fn wants_response_body(&self, f: &Flow) -> bool {
         applies(f).is_some()
     }
 
     async fn on_response(&self, f: &mut Flow) {
+        // Video on an escalated site (hover previews, the player itself):
+        // blocked outright, by headers alone, before anything streams.
+        if let Some(cfg) = policy_cfg(f)
+            && f.response.as_ref().is_some_and(|r| r.content_type().starts_with("video/"))
+            && escalated(&f.client_ip, &site_of(f), cfg.escalate_after)
+        {
+            f.response = Some(crate::proxy::flow::FlowResponse::new(http::StatusCode::FORBIDDEN, "text/plain", ""));
+            f.log_block("Video on a site with explicit images", "image_classifier");
+            return;
+        }
         let Some(cfg) = applies(f) else { return };
         let Some(resp) = f.response.as_ref() else { return };
         let Some(body) = resp.body_bytes().cloned() else { return };
-        let is_image = resp.content_type().starts_with("image/");
+        let ct = resp.content_type();
+        let is_image = ct.starts_with("image/");
+        let site = site_of(f);
+        let client = f.client_ip.clone();
+        let was_escalated = is_image && escalated(&client, &site, cfg.escalate_after);
         let Ok(_permit) = INFER.clone().acquire_owned().await else { return };
+        let url = f.url.to_string();
         let result = tokio::task::spawn_blocking(move || {
-            if is_image {
-                if body.len() < MIN_IMAGE_BYTES || too_small(&body, cfg.min_dimension) || !is_nsfw(&body, cfg.threshold) {
-                    return None;
-                }
-                let (b, ct) = replacement(&body, cfg.action);
-                Some((b, Some(ct)))
-            } else {
-                filter_inline(&body, &cfg).map(|b| (b, None))
+            if !is_image {
+                return filter_inline(&body, &cfg).map(|b| (b, None));
             }
+            let verdict = judge_image(&body, &ct, &cfg, was_escalated);
+            match verdict {
+                Verdict::Clean(s) => tracing::debug!(%url, bytes = body.len(), score = s, "image_classifier: clean"),
+                Verdict::Flagged(s) => tracing::debug!(%url, bytes = body.len(), score = s, "image_classifier: flagged"),
+                Verdict::Undecodable => tracing::debug!(%url, bytes = body.len(), %ct, "image_classifier: undecodable"),
+                Verdict::Escalated => tracing::debug!(%url, %site, "image_classifier: replaced (site escalated)"),
+                Verdict::Skipped(why) => tracing::trace!(%url, why, "image_classifier: skipped"),
+            }
+            if matches!(verdict, Verdict::Clean(_) | Verdict::Flagged(_)) {
+                let flagged = matches!(verdict, Verdict::Flagged(_));
+                let before = escalated(&client, &site, cfg.escalate_after);
+                record_verdict(&client, &site, flagged);
+                if !before && escalated(&client, &site, cfg.escalate_after) {
+                    tracing::info!(%client, %site, "image_classifier: site escalated, its images and videos are now replaced");
+                }
+            }
+            let replace = match verdict {
+                Verdict::Flagged(_) | Verdict::Escalated => cfg.action,
+                Verdict::Undecodable if cfg.block_undecodable => ImageClassifierAction::Checkerboard,
+                _ => return None,
+            };
+            let (b, ct) = replacement(&body, replace);
+            Some((b, Some(ct)))
         })
         .await
         .ok()
@@ -199,6 +349,10 @@ impl Addon for ImageClassifier {
             r.set_body(b);
             if let Some(ct) = ct {
                 r.headers.insert(http::header::CONTENT_TYPE, http::HeaderValue::from_static(ct));
+                // The origin's validators describe the original image, not
+                // this replacement.
+                r.headers.remove(http::header::ETAG);
+                r.headers.remove(http::header::LAST_MODIFIED);
             }
             f.wf_action = "modified".into();
             f.wf_component = "image_classifier".into();

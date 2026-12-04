@@ -7,6 +7,30 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+- Image classifier: AVIF images are decoded (pure Rust, `rav1d` +
+  `avif-parse`) and scored. They used to pass unchecked, and adult tube sites
+  serve 20-38 % of their thumbnails as AVIF.
+- Image classifier `escalate_after` (default 10): once that many images on one
+  site are flagged for a client (and at least a quarter of those scored
+  there), every image that site's pages load is replaced without scoring and
+  video is blocked, which stops hover previews (`preview.mp4`) and catches
+  thumbnails the model scores low. Lasts until 10 minutes after the site's
+  last image. `0` turns it off.
+- Image classifier `block_undecodable` (default off): images the filter
+  cannot decode are replaced with a checkerboard instead of passing.
+- Image classifier decisions (URL, score, verdict) are logged at `debug`.
+
+### Fixed
+- Image classifier: a browser could show an unfiltered image from its cache
+  by revalidating it (`If-None-Match` -> `304`), and range requests gave the
+  classifier a fragment it could not decode. Conditional and range headers
+  are now dropped from image requests, and replaced images no longer carry
+  the origin's `ETag` / `Last-Modified`.
+- Settings were reloaded on every change in the settings directory (a log
+  file or database next to `settings.json` caused a reload every 300 ms); only
+  the settings file is watched now.
+
 ## [0.1.4] - 2026-12-04
 
 ### Performance

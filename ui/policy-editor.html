@@ -614,6 +614,21 @@
                      class="w-32 border border-gray-300 rounded px-2 py-1 text-sm" />
               <p class="text-xs text-gray-400 mt-1" data-i18n="ed.minDimHelp">Skip images whose largest side is under this many pixels (favicons, icons). Lower it to catch small thumbnails like Google image search (~100). 0 = classify everything.</p>
             </div>
+            <div>
+              <label for="pe-escalate" class="text-xs font-medium text-gray-700 block mb-1">
+                <span data-i18n="ed.escalateAfter">Treat a site as explicit after (flagged images):</span> <span class="font-mono" x-text="policy.image_classifier.escalate_after"></span>
+              </label>
+              <input id="pe-escalate" type="number" min="0" max="1000" step="1" x-model.number="policy.image_classifier.escalate_after"
+                     class="w-32 border border-gray-300 rounded px-2 py-1 text-sm" />
+              <p class="text-xs text-gray-400 mt-1" data-i18n="ed.escalateHelp">Once this many images on one site are flagged (and at least a quarter of those checked), every image and video that site loads is replaced or blocked for the next 10 minutes. Catches video previews and thumbnails the model misses. 0 = off.</p>
+            </div>
+            <label class="flex items-start gap-2 cursor-pointer">
+              <input type="checkbox" x-model="policy.image_classifier.block_undecodable" class="mt-0.5 rounded text-blue-600" />
+              <span>
+                <span class="text-sm text-gray-700" data-i18n="ed.blockUndecodable">Hide images that cannot be checked</span>
+                <span class="block text-xs text-gray-400" data-i18n="ed.blockUndecodableHelp">Images in formats the filter cannot read (for example JPEG XL, HEIC) are replaced with a placeholder instead of shown. SVG and icons are not affected.</span>
+              </span>
+            </label>
             <div class="grid grid-cols-2 gap-4">
               <div>
                 <label for="pe-f17" class="text-xs font-medium text-gray-700 block mb-1" data-i18n="ed.excludeSites">Exclude Sites</label>
@@ -1065,6 +1080,7 @@
           this.policy.text_classifier.threshold = num(this.policy.text_classifier.threshold, 0.8);
           this.policy.image_classifier.threshold = num(this.policy.image_classifier.threshold, 0.45);
           this.policy.image_classifier.min_dimension = Math.round(num(this.policy.image_classifier.min_dimension, 100));
+          this.policy.image_classifier.escalate_after = Math.max(0, Math.round(num(this.policy.image_classifier.escalate_after, 10)));
           this.policy.text_classifier.censor_languages = (this.censorLangsText || '').split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
 
           const method = this.isNew ? 'POST' : 'PUT';
@@ -1119,7 +1135,7 @@
         }, exclude: [], include_only: [] },
         youtube: { enabled: false, mode: 'blacklist', channels: [], exclude: [], include_only: [], block_home: true, remove_comments: false, remove_recommendations: false },
         text_classifier: { enabled: false, mode: 'block', threshold: 0.8, exclude: [], include_only: [], censor_words: [], censor_languages: [] },
-        image_classifier: { enabled: false, action: 'blur', threshold: 0.45, min_dimension: 100, exclude: [], include_only: [] },
+        image_classifier: { enabled: false, action: 'blur', threshold: 0.45, min_dimension: 100, block_undecodable: false, escalate_after: 10, exclude: [], include_only: [] },
         mitm: { mode: 'exclude', sites: [], ua_mode: 'off', user_agents: [] },
         block_page: { template: 'default', message: '' },
       };

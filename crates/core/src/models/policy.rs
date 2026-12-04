@@ -132,6 +132,15 @@ pub struct ImageClassifierConfig {
     pub threshold: f64,
     #[serde(deserialize_with = "lenient_i64")]
     pub min_dimension: i64,
+    /// Replace images that cannot be decoded (unsupported or broken
+    /// formats) instead of letting them through.
+    #[serde(deserialize_with = "null_default")]
+    pub block_undecodable: bool,
+    /// After this many flagged images on one site (per client, 10 minutes),
+    /// every image and video that site's pages load is replaced or blocked
+    /// without scoring. 0 = off.
+    #[serde(deserialize_with = "lenient_i64")]
+    pub escalate_after: i64,
     #[serde(deserialize_with = "null_default")]
     pub exclude: Vec<String>,
     #[serde(deserialize_with = "null_default")]
@@ -145,6 +154,8 @@ impl Default for ImageClassifierConfig {
             action: ImageClassifierAction::Blur,
             threshold: 0.45,
             min_dimension: 100,
+            block_undecodable: false,
+            escalate_after: 10,
             exclude: vec![],
             include_only: vec![],
         }
@@ -582,6 +593,12 @@ impl Policy {
             if !(0.0..=1.0).contains(&t) {
                 return Err(format!("{what}.threshold must be between 0 and 1 (got {t})"));
             }
+        }
+        if self.image_classifier.escalate_after < 0 {
+            return Err(format!(
+                "image_classifier.escalate_after must be 0 (off) or more (got {})",
+                self.image_classifier.escalate_after
+            ));
         }
         for w in &self.schedule.active_windows {
             for t in [&w.start, &w.end] {

@@ -287,11 +287,14 @@ impl Runtime {
     /// Start the policy/settings directory watchers and background refreshers.
     pub fn start(self: &Arc<Self>) {
         let rt = self.clone();
-        spawn_dir_watch(self.policy_store.dir.clone(), move || rt.reload_policies());
+        spawn_dir_watch(self.policy_store.dir.clone(), None, move || rt.reload_policies());
         if let Some(dir) = self.settings_path.parent() {
             let rt = self.clone();
-            // Watch the directory: atomic rename replaces the file's inode.
-            spawn_dir_watch(if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir.to_path_buf() }, move || {
+            // Watch the directory (atomic rename replaces the file's inode),
+            // but only react to the settings file: logs or databases next to
+            // it would otherwise trigger a reload on every write.
+            let name = self.settings_path.file_name().map(|n| n.to_os_string());
+            spawn_dir_watch(if dir.as_os_str().is_empty() { PathBuf::from(".") } else { dir.to_path_buf() }, name, move || {
                 rt.reload_settings()
             });
         }
@@ -331,7 +334,9 @@ pub fn should_splice(policy: Option<&Policy>, host: &str, user_agent: Option<&st
     false
 }
 
-fn spawn_dir_watch(dir: PathBuf, on_change: impl Fn() + Send + 'static) {
+/// Watch `dir` (not recursively) and call `on_change` after each burst of
+/// changes; with `only`, just changes to the entry with that file name.
+fn spawn_dir_watch(dir: PathBuf, only: Option<std::ffi::OsString>, on_change: impl Fn() + Send + 'static) {
     use notify::{RecursiveMode, Watcher};
     let _ = std::fs::create_dir_all(&dir);
     std::thread::Builder::new()
@@ -341,6 +346,7 @@ fn spawn_dir_watch(dir: PathBuf, on_change: impl Fn() + Send + 'static) {
             let mut w = match notify::recommended_watcher(move |ev: notify::Result<notify::Event>| {
                 if let Ok(ev) = ev
                     && !ev.kind.is_access()
+                    && only.as_ref().is_none_or(|n| ev.paths.iter().any(|p| p.file_name() == Some(n.as_os_str())))
                 {
                     let _ = tx.send(());
                 }

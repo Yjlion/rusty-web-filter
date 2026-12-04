@@ -427,3 +427,134 @@ async fn adblock_lists_cosmetic_and_allow() {
             .await;
     assert!(body_of(&f).contains(".ad-banner{display:none!important}"), "cosmetic on");
 }
+
+/// Policy for the image tests below: nude.jpg (~0.11) is flagged, scene.jpg
+/// (~0.07) is not.
+fn image_policy(escalate_after: i64) -> Policy {
+    let mut p = Policy::named("default");
+    p.image_classifier.enabled = true;
+    p.image_classifier.threshold = 0.09;
+    p.image_classifier.escalate_after = escalate_after;
+    p
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_revalidation_and_ranges_cannot_bypass_the_filter() {
+    let nude = Bytes::from(std::fs::read(format!("{TESTDATA}nude.jpg")).unwrap());
+    let n = nude.clone();
+    let origin = http_origin(Arc::new(move |r| {
+        let h = r.headers();
+        if h.contains_key("if-none-match") || h.contains_key("if-modified-since") {
+            return Response::builder().status(304).header("etag", "\"orig\"").body(Full::new(Bytes::new())).unwrap();
+        }
+        if h.contains_key("range") {
+            return Response::builder()
+                .status(206)
+                .header("content-type", "image/jpeg")
+                .header("content-range", format!("bytes 0-99/{}", n.len()))
+                .body(Full::new(n.slice(..100)))
+                .unwrap();
+        }
+        Response::builder()
+            .header("content-type", "image/jpeg")
+            .header("etag", "\"orig\"")
+            .header("last-modified", "Wed, 01 Oct 2025 20:32:58 GMT")
+            .body(Full::new(n.clone()))
+            .unwrap()
+    }))
+    .await;
+    let h = Harness::new(vec![image_policy(0)]).await;
+    let c = h.client();
+    let url = format!("http://{origin}/thumb.jpg");
+    // A browser revalidating a copy it cached before filtering applied.
+    let r = c.get(&url).header("if-none-match", "\"orig\"").header("if-modified-since", "x").send().await.unwrap();
+    assert_eq!(r.status(), 200, "conditional headers dropped, full image fetched");
+    assert!(r.headers().get("etag").is_none() && r.headers().get("last-modified").is_none(), "origin validators removed");
+    assert_ne!(r.bytes().await.unwrap(), nude, "and it was filtered");
+    // A range request would hand the classifier an undecodable fragment.
+    let r = c.get(&url).header("range", "bytes=0-99").send().await.unwrap();
+    assert_eq!(r.status(), 200);
+    let body = r.bytes().await.unwrap();
+    assert!(body.len() > 100 && body != nude, "whole image fetched and filtered");
+    // Non-image requests keep their conditional headers.
+    let r = c.get(format!("http://{origin}/page.html")).header("if-none-match", "\"orig\"").send().await.unwrap();
+    assert_eq!(r.status(), 304);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_site_escalation_blocks_previews_and_missed_thumbnails() {
+    let nude = Bytes::from(std::fs::read(format!("{TESTDATA}nude.jpg")).unwrap());
+    let scene = Bytes::from(std::fs::read(format!("{TESTDATA}scene.jpg")).unwrap());
+    let (n, s) = (nude.clone(), scene.clone());
+    let origin = http_origin(Arc::new(move |r| {
+        let (ct, body, status) = match r.uri().path() {
+            "/preview.mp4" => ("video/mp4", Bytes::from_static(b"\0\0\0\x18ftypmp42 fake video"), 200),
+            "/range.mp4" => ("video/mp4", Bytes::from_static(b"partial"), 206),
+            p if p.starts_with("/nude") => ("image/jpeg", n.clone(), 200),
+            _ => ("image/jpeg", s.clone(), 200),
+        };
+        Response::builder().status(status).header("content-type", ct).body(Full::new(body)).unwrap()
+    }))
+    .await;
+    let h = Harness::new(vec![image_policy(3)]).await;
+    let c = h.client();
+    let get = |path: &str, referer: &str| {
+        let (c, u, referer) = (c.clone(), format!("http://{origin}{path}"), referer.to_string());
+        async move {
+            let r = c.get(u).header("referer", referer).send().await.unwrap();
+            (r.status().as_u16(), r.bytes().await.unwrap())
+        }
+    };
+    let site = "https://tube.test/category/1";
+    // Below the count: previews play and clean thumbnails pass.
+    for i in 0..2 {
+        assert_ne!(get(&format!("/nude{i}.jpg"), site).await.1, nude);
+    }
+    assert_eq!(get("/preview.mp4", site).await.0, 200, "not escalated yet");
+    assert_eq!(get("/scene.jpg", site).await.1, scene, "not escalated yet");
+    // The third flagged image (3 of 4 scored, over a quarter) escalates the site.
+    get("/nude2.jpg", site).await;
+    assert_eq!(get("/preview.mp4", site).await, (403, Bytes::new()), "hover preview blocked");
+    assert_eq!(get("/range.mp4", site).await.0, 403, "ranged video blocked");
+    assert_ne!(get("/scene.jpg", site).await.1, scene, "thumbnail the model misses is replaced");
+    // Scoped to the site (Referer host): other sites are unaffected.
+    assert_eq!(get("/preview.mp4", "https://other.test/").await.0, 200);
+    assert_eq!(get("/scene.jpg", "https://other.test/").await.1, scene);
+    h.rt.logs.flush();
+    let blocks = h.rt.logs.reader().tail("blocks", 10);
+    assert!(
+        blocks.iter().any(|b| b["reason"].as_str().is_some_and(|r| r.contains("site with explicit images"))),
+        "video blocks are logged: {blocks:?}"
+    );
+
+    // escalate_after 0 turns it off.
+    h.rt.policy_store().write(&image_policy(0)).unwrap();
+    h.rt.reload_policies();
+    let fresh = "https://tube2.test/";
+    for i in 0..5 {
+        get(&format!("/nude{i}.jpg"), fresh).await;
+    }
+    assert_eq!(get("/preview.mp4", fresh).await.0, 200);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn image_filter_over_https_h2_with_many_concurrent_requests() {
+    // Thumbnail grids arrive as many parallel streams on one h2 connection.
+    let nude = Bytes::from(std::fs::read(format!("{TESTDATA}nude.jpg")).unwrap());
+    let n = nude.clone();
+    let origin = https_origin(Arc::new(move |_| {
+        Response::builder().header("content-type", "image/jpeg").body(Full::new(n.clone())).unwrap()
+    }))
+    .await;
+    let h = Harness::new(vec![image_policy(0)]).await;
+    for alpn in [&[&b"h2"[..]][..], &[&b"http/1.1"[..]][..]] {
+        let c = h.client_opts(None, alpn);
+        let fetches = (0..14).map(|i| {
+            let (c, u) = (c.clone(), format!("https://localhost:{}/t{i}.jpg", origin.port()));
+            async move { c.get(u).send().await.unwrap().bytes().await.unwrap() }
+        });
+        for body in futures_util::future::join_all(fetches).await {
+            assert_ne!(body, nude, "{alpn:?}");
+        }
+    }
+}

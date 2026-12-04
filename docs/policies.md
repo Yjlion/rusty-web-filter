@@ -124,14 +124,21 @@ under 100 characters of text are not scored.
 
 ### Image classifier (`image_classifier`)
 
-An embedded MobileNetV2 NSFW model. It scores images (several frames of
-animated GIF and WebP) and inline `data:` images.
+An embedded MobileNetV2 NSFW model. It scores images (JPEG, PNG, GIF, WebP
+and AVIF; several frames of animated GIF and WebP) and inline `data:` images.
 
 | Key | Default | |
 |---|---|---|
 | `action` | `blur` | `blur`, `block` or `checkerboard` |
 | `threshold` | `0.45` | Score = porn + hentai probability of the most explicit frame. Lower catches more; suggestive images (lingerie, swimwear) mostly score below it |
 | `min_dimension` | `100` | Smaller images are skipped |
+| `escalate_after` | `10` | Once this many images on one site are flagged for a client, and they are at least a quarter of the images scored there, everything that site's pages load is handled without scoring: images are replaced (`action`) and video (hover previews, the player) gets an empty 403. The site is the `Referer` host, so CDN-hosted thumbnails count for the page that shows them. Lasts until 10 minutes after the last image from that site. `0` turns it off |
+| `block_undecodable` | `false` | Replace images the filter cannot decode (unsupported formats such as JPEG XL or HEIC, tiled AVIF, broken files) with a checkerboard instead of letting them through. SVG and icons are never affected |
+
+For image requests the filter also drops the request's conditional and range
+headers (`If-None-Match`, `If-Modified-Since`, `Range`, ...), so the origin
+always sends the whole image: a `304` would let the browser show a copy it
+cached before filtering applied, and a partial body can't be checked.
 
 ### Block page (`block_page`)
 
