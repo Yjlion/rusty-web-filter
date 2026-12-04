@@ -7,6 +7,8 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-04
+
 ### Performance
 - Intercepted TLS: browsers now resume sessions (shared server configs with
   session tickets), and concurrent connections to a new host sign one leaf
@@ -114,7 +116,8 @@ HTTP/2 MITM, CONNECT, SOCKS4/5, transparent, ICAP), filtering addons, image
 and text classifiers, ad blocking, management UI and API, TUN and gateway
 capture, CLI, tray and Windows service.
 
-[Unreleased]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.3...HEAD
+[Unreleased]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.4...HEAD
+[0.1.4]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.0...v0.1.1
