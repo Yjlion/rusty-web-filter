@@ -7,6 +7,29 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+### Performance
+- Intercepted TLS: browsers now resume sessions (shared server configs with
+  session tickets), and concurrent connections to a new host sign one leaf
+  certificate instead of one each. Upstream TLS client configs are shared so
+  reconnects to origins resume too.
+- Image classifier: scores are cached by image content, so a thumbnail or
+  sprite served repeatedly runs the model once.
+- MAC-based policies no longer stall requests while the neighbor table is
+  rescanned: the scan runs in the background, and an unknown device triggers
+  an early refresh (within 2 s instead of up to 30 s).
+- Proxy authentication: PBKDF2 no longer blocks an async worker, and a
+  rejected password is not re-verified for 5 s.
+
+### Fixed
+- SOCKS5 UDP: after a destination was idle for 2 minutes its replies were no
+  longer relayed to the client; the session now reopens.
+- Proxy listeners cap concurrent client connections (4096) and close
+  connections that do not send request headers within 30 s (slowloris).
+
+### Tools
+- `examples/eval_images.rs` and `tools/timm_to_onnx.py`: an evaluation
+  harness for image classifiers (ROC-AUC, precision/recall, latency).
+
 ## [0.1.3] - 2026-12-03
 
 ### Release process

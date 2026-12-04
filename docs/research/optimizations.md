@@ -15,6 +15,13 @@ every request, global mutex-guarded caches, and stringly-typed state.
 1. TOC
 {:toc}
 
+## Status
+
+Done after v0.1.3: the neighbor scan and proxy-auth PBKDF2 are off the async
+workers (section 1; category lists and large bodies remain), both bugs in
+section 2, the TLS items in section 4, and the image verdict cache with
+`memmem` (from section 7 and the classifier notes).
+
 ## Priorities
 
 | # | Item | Impact | Effort |
