@@ -130,7 +130,7 @@ animated GIF and WebP) and inline `data:` images.
 | Key | Default | |
 |---|---|---|
 | `action` | `blur` | `blur`, `block` or `checkerboard` |
-| `threshold` | `0.4` | |
+| `threshold` | `0.45` | Score = porn + hentai probability of the most explicit frame. Lower catches more; suggestive images (lingerie, swimwear) mostly score below it |
 | `min_dimension` | `100` | Smaller images are skipped |
 
 ### Block page (`block_page`)

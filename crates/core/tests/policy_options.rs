@@ -337,11 +337,11 @@ async fn image_classifier_actions_threshold_size_scope_and_inline() {
             .unwrap(),
     }))
     .await;
-    // The fixture scores ~0.11 (see classify::image); a low threshold
+    // nude.jpg scores ~0.11 and scene.jpg ~0.07 (see classify::image); 0.09
     // exercises every action deterministically.
     let mut p = Policy::named("default");
     p.image_classifier.enabled = true;
-    p.image_classifier.threshold = 0.05;
+    p.image_classifier.threshold = 0.09;
     let h = Harness::new(vec![]).await;
     let c = h.client();
     let fetch = |path: &str| {

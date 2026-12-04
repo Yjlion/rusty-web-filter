@@ -4,9 +4,11 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
+use arc_swap::ArcSwap;
 use parking_lot::Mutex;
 use regex::Regex;
 use serde::Serialize;
@@ -143,20 +145,61 @@ pub fn scan() -> Vec<Entry> {
     out
 }
 
-static CACHE: LazyLock<Mutex<(HashMap<String, String>, Option<Instant>)>> = LazyLock::new(|| Mutex::new((HashMap::new(), None)));
+struct Table {
+    macs: HashMap<String, String>,
+    at: Option<Instant>,
+}
 
-/// MAC for `ip` from a 30-second cached neighbor table ("" if unknown).
+static TABLE: LazyLock<ArcSwap<Table>> = LazyLock::new(|| ArcSwap::from_pointee(Table { macs: HashMap::new(), at: None }));
+static REFRESHING: AtomicBool = AtomicBool::new(false);
+/// An unknown IP refreshes the table early (new device), at most this often.
+const MISS_REFRESH: Duration = Duration::from_secs(2);
+
+/// MAC for `ip` from the cached neighbor table ("" if unknown).
+///
+/// Never blocks: scanning (`ip neigh`, `arp -a`, ...) spawns a process, so it
+/// runs in the background when the table is older than 30 s, or 2 s for an
+/// IP not in it. Until the first scan finishes every lookup misses; `warm`
+/// starts it at start-up.
 pub fn lookup(ip: &str) -> String {
     if ip.is_empty() {
         return String::new();
     }
-    let key = normalize_ip(ip);
-    let mut c = CACHE.lock();
-    if c.1.is_none_or(|t| t.elapsed() > TTL) {
-        c.0 = raw_scan().into_iter().filter(|e| !e.ip.is_empty()).map(|e| (e.ip, e.mac)).collect();
-        c.1 = Some(Instant::now());
+    let t = TABLE.load();
+    let mac = t.macs.get(&normalize_ip(ip)).cloned();
+    let age = t.at.map(|at| at.elapsed());
+    if age.is_none_or(|a| a > TTL || (mac.is_none() && a > MISS_REFRESH)) {
+        refresh_in_background();
     }
-    c.0.get(&key).cloned().unwrap_or_default()
+    mac.unwrap_or_default()
+}
+
+/// Start the first neighbor scan now instead of on the first lookup.
+pub fn warm() {
+    if TABLE.load().at.is_none() {
+        refresh_in_background();
+    }
+}
+
+fn refresh_in_background() {
+    if REFRESHING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let job = || {
+        struct Done;
+        impl Drop for Done {
+            fn drop(&mut self) {
+                REFRESHING.store(false, Ordering::Release);
+            }
+        }
+        let _done = Done;
+        let macs = raw_scan().into_iter().filter(|e| !e.ip.is_empty()).map(|e| (e.ip, e.mac)).collect();
+        TABLE.store(Arc::new(Table { macs, at: Some(Instant::now()) }));
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) => drop(h.spawn_blocking(job)),
+        Err(_) => drop(std::thread::spawn(job)),
+    }
 }
 
 // ------------------------------------------------------------------ OUI
@@ -325,6 +368,17 @@ pub fn vendor_for(mac: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lookup_reads_the_published_table_without_scanning() {
+        let macs = HashMap::from([("192.0.2.7".to_string(), "aa:bb:cc:dd:ee:07".to_string())]);
+        TABLE.store(Arc::new(Table { macs, at: Some(Instant::now()) }));
+        let t = Instant::now();
+        assert_eq!(lookup("192.0.2.7"), "aa:bb:cc:dd:ee:07");
+        assert_eq!(lookup(" 192.0.2.7 "), "aa:bb:cc:dd:ee:07");
+        assert_eq!(lookup(""), "");
+        assert!(t.elapsed() < Duration::from_millis(50), "lookup must not wait for a scan");
+    }
 
     #[test]
     fn parsers() {

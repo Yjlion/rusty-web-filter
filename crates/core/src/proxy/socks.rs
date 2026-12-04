@@ -230,12 +230,75 @@ where
     Ok(())
 }
 
+/// A UDP association closes a destination's upstream socket after this long
+/// without replies.
+const UDP_IDLE: Duration = Duration::from_secs(120);
+
+/// Upstream sockets of one UDP association, one per destination. Each has a
+/// task relaying replies to the client; when it goes idle the task ends and
+/// the entry is dropped, so the next datagram opens a fresh socket instead of
+/// sending from one nobody reads. Dropping this aborts every reply task.
+struct UdpSessions {
+    map: HashMap<SocketAddr, Arc<UdpSocket>>,
+    closed_tx: tokio::sync::mpsc::UnboundedSender<(SocketAddr, Arc<UdpSocket>)>,
+    closed_rx: tokio::sync::mpsc::UnboundedReceiver<(SocketAddr, Arc<UdpSocket>)>,
+    tasks: tokio::task::JoinSet<()>,
+    idle: Duration,
+}
+
+impl UdpSessions {
+    fn new(idle: Duration) -> UdpSessions {
+        let (closed_tx, closed_rx) = tokio::sync::mpsc::unbounded_channel();
+        UdpSessions { map: HashMap::new(), closed_tx, closed_rx, tasks: tokio::task::JoinSet::new(), idle }
+    }
+
+    /// The upstream socket for `dst`, opened (with its reply task) on first use.
+    async fn socket_for(&mut self, dst: SocketAddr, relay: &Arc<UdpSocket>, client: SocketAddr) -> Option<Arc<UdpSocket>> {
+        if let Some(s) = self.map.get(&dst) {
+            return Some(s.clone());
+        }
+        let local: SocketAddr = if dst.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
+        let s = Arc::new(upstream::bind_udp(local).await.ok()?);
+        self.map.insert(dst, s.clone());
+        let (s2, relay2, closed, idle) = (s.clone(), relay.clone(), self.closed_tx.clone(), self.idle);
+        self.tasks.spawn(async move {
+            let mut b = vec![0u8; 65535];
+            while let Ok(Ok((n, src))) = tokio::time::timeout(idle, s2.recv_from(&mut b)).await {
+                let mut out = udp_header(src);
+                out.extend_from_slice(&b[..n]);
+                let _ = relay2.send_to(&out, client).await;
+            }
+            let _ = closed.send((dst, s2));
+        });
+        Some(s)
+    }
+
+    /// Forget a destination whose reply task ended (unless it was replaced).
+    fn closed(&mut self, dst: SocketAddr, sock: &Arc<UdpSocket>) {
+        if self.map.get(&dst).is_some_and(|s| Arc::ptr_eq(s, sock)) {
+            self.map.remove(&dst);
+        }
+    }
+}
+
 async fn udp_relay_loop(engine: Arc<Engine>, relay: Arc<UdpSocket>, conn: ConnInfo) {
     let mut client: Option<SocketAddr> = None;
-    let mut sessions: HashMap<SocketAddr, Arc<UdpSocket>> = HashMap::new();
+    let mut sessions = UdpSessions::new(UDP_IDLE);
+    // Resolved destination names, so known destinations do not wait for DNS
+    // on every datagram.
+    let mut resolved: HashMap<String, IpAddr> = HashMap::new();
     let mut buf = vec![0u8; 65535];
     loop {
-        let Ok((n, from)) = relay.recv_from(&mut buf).await else { return };
+        let (n, from) = tokio::select! {
+            r = relay.recv_from(&mut buf) => match r {
+                Ok(v) => v,
+                Err(_) => return,
+            },
+            Some((dst, sock)) = sessions.closed_rx.recv() => {
+                sessions.closed(dst, &sock);
+                continue;
+            }
+        };
         // Pin the association to the first sender: otherwise the relay port
         // is an open forwarder for any local process that guesses it.
         match client {
@@ -251,7 +314,7 @@ async fn udp_relay_loop(engine: Arc<Engine>, relay: Arc<UdpSocket>, conn: ConnIn
                 let engine = engine.clone();
                 let relay = relay.clone();
                 let client_ip = conn.client_ip.clone();
-                tokio::spawn(async move {
+                sessions.tasks.spawn(async move {
                     let Some(ip) = upstream::resolve(&host).await.ok().and_then(|v| v.into_iter().next()) else { return };
                     let dst = SocketAddr::new(ip, port);
                     if let Some(resp) = dns::resolve_for_client(&engine.rt, &client_ip, &payload, dst).await {
@@ -262,36 +325,25 @@ async fn udp_relay_loop(engine: Arc<Engine>, relay: Arc<UdpSocket>, conn: ConnIn
                 });
             }
             UdpVerdict::Forward => {
-                let Some(ip) = upstream::resolve(&host).await.ok().and_then(|v| v.into_iter().next()) else { continue };
-                let dst = SocketAddr::new(ip, port);
-                let sock = match sessions.get(&dst) {
-                    Some(s) => s.clone(),
+                let ip = match resolved.get(&host) {
+                    Some(ip) => *ip,
                     None => {
-                        let local: SocketAddr =
-                            if dst.is_ipv4() { "0.0.0.0:0".parse().unwrap() } else { "[::]:0".parse().unwrap() };
-                        let Ok(s) = upstream::bind_udp(local).await else { continue };
-                        let s = Arc::new(s);
-                        sessions.insert(dst, s.clone());
-                        let (s2, relay2) = (s.clone(), relay.clone());
-                        tokio::spawn(async move {
-                            let mut b = vec![0u8; 65535];
-                            loop {
-                                match tokio::time::timeout(Duration::from_secs(120), s2.recv_from(&mut b)).await {
-                                    Ok(Ok((n, src))) => {
-                                        let mut out = udp_header(src);
-                                        out.extend_from_slice(&b[..n]);
-                                        let _ = relay2.send_to(&out, from).await;
-                                    }
-                                    _ => return,
-                                }
-                            }
-                        });
-                        s
+                        let Some(ip) = upstream::resolve(&host).await.ok().and_then(|v| v.into_iter().next()) else { continue };
+                        if resolved.len() >= 1024 {
+                            resolved.clear();
+                        }
+                        resolved.insert(host, ip);
+                        ip
                     }
                 };
-                let _ = sock.send_to(&payload, dst).await;
+                let dst = SocketAddr::new(ip, port);
+                if let Some(sock) = sessions.socket_for(dst, &relay, from).await {
+                    let _ = sock.send_to(&payload, dst).await;
+                }
             }
         }
+        // Reap finished DNS tasks so the set does not grow.
+        while sessions.tasks.try_join_next().is_some() {}
     }
 }
 
@@ -365,5 +417,34 @@ mod tests {
         let (h, p, off) = parse_udp_header(&[0, 0, 0, 3, 3, b'a', b'.', b'b', 0, 53, 9]).unwrap();
         assert_eq!((h.as_str(), p, off), ("a.b", 53, 10));
         assert!(parse_udp_header(&[0, 0, 1, 1, 0, 0, 0, 0, 0, 0]).is_none(), "fragments rejected");
+    }
+
+    #[tokio::test]
+    async fn idle_udp_session_is_reopened() {
+        // QA: an idle reply task used to exit while its entry stayed, so later
+        // replies from that destination were never relayed.
+        let echo = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dst = echo.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut b = [0u8; 64];
+            while let Ok((n, from)) = echo.recv_from(&mut b).await {
+                let _ = echo.send_to(&b[..n], from).await;
+            }
+        });
+        let relay = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let client = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut sessions = UdpSessions::new(Duration::from_millis(100));
+        let roundtrip = async |sessions: &mut UdpSessions, msg: &[u8]| {
+            let s = sessions.socket_for(dst, &relay, client.local_addr().unwrap()).await.unwrap();
+            s.send_to(msg, dst).await.unwrap();
+            let mut b = [0u8; 128];
+            let n = tokio::time::timeout(Duration::from_secs(2), client.recv(&mut b)).await.expect("reply relayed").unwrap();
+            assert!(b[..n].ends_with(msg));
+        };
+        roundtrip(&mut sessions, b"one").await;
+        let (d, sock) = tokio::time::timeout(Duration::from_secs(2), sessions.closed_rx.recv()).await.unwrap().unwrap();
+        sessions.closed(d, &sock);
+        assert!(sessions.map.is_empty(), "idle session forgotten");
+        roundtrip(&mut sessions, b"two").await;
     }
 }

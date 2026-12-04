@@ -11,6 +11,11 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 
 use super::engine::{ConnInfo, Engine};
+
+/// Client connections served at once, over all listeners.
+pub const MAX_CONNECTIONS: usize = 4096;
+static CONNECTIONS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(MAX_CONNECTIONS)));
 use crate::metrics;
 use crate::models::ListenSpec;
 
@@ -99,11 +104,17 @@ impl ListenerSet {
         let s2 = spec.clone();
         let task = tokio::spawn(async move {
             loop {
+                // At the cap, stop accepting: new clients wait in the kernel
+                // backlog instead of exhausting file descriptors and memory.
+                let Ok(permit) = CONNECTIONS.clone().acquire_owned().await else { return };
                 match listener.accept().await {
                     Ok((stream, peer)) => {
                         let engine = engine.clone();
                         let spec = s2.clone();
-                        tokio::spawn(async move { dispatch(engine, stream, peer, spec).await });
+                        tokio::spawn(async move {
+                            let _permit = permit;
+                            dispatch(engine, stream, peer, spec).await
+                        });
                     }
                     Err(e) => {
                         tracing::warn!("proxy: accept on {addr}: {e}");

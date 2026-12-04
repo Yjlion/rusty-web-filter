@@ -77,6 +77,9 @@ impl Instance {
                     c2.apply(&s).await;
                 }
             }));
+            if rt.policies().iter().any(|p| !p.source_macs.is_empty()) {
+                crate::neighbors::warm();
+            }
             if rt.policies().iter().any(|p| p.image_classifier.enabled) {
                 // Load the CNN up front so the first image is not slow.
                 tokio::task::spawn_blocking(|| {

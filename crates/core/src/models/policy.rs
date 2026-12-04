@@ -143,7 +143,7 @@ impl Default for ImageClassifierConfig {
         ImageClassifierConfig {
             enabled: false,
             action: ImageClassifierAction::Blur,
-            threshold: 0.4,
+            threshold: 0.45,
             min_dimension: 100,
             exclude: vec![],
             include_only: vec![],
