@@ -164,6 +164,107 @@ async fn icap_reqmod_and_respmod() {
     assert!(resp.starts_with("ICAP/1.0 200") && resp.contains("what the **** is this"), "{resp}");
 }
 
+/// Squid leaves out `Allow: 204` when it cannot keep a copy of the body;
+/// then an unmodified message must be echoed with its body, and bodies over
+/// `max_body_bytes` are relayed rather than cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn icap_echo_and_relay_bodies() {
+    let mut p = Policy::named("default");
+    p.text_classifier.enabled = true;
+    p.text_classifier.mode = TextClassifierMode::Censor;
+    let h = Harness::with_settings(vec![p], |s| {
+        s.proxy_listen = vec!["icap@127.0.0.1:0".into()];
+        s.icap.preview_size = 16;
+        s.icap.max_body_bytes = 64;
+    })
+    .await;
+    let mut s = tokio::net::TcpStream::connect(h.proxy_addr).await.unwrap();
+    let req = "GET http://fine.test/file HTTP/1.1\r\nHost: fine.test\r\n\r\n";
+    let respmod = |res: &str, extra: &str| {
+        format!(
+            "RESPMOD icap://127.0.0.1/respmod ICAP/1.0\r\nHost: x\r\n{extra}Encapsulated: req-hdr=0, res-hdr={}, res-body={}\r\n\r\n{req}{res}",
+            req.len(),
+            req.len() + res.len()
+        )
+    };
+
+    // RESPMOD, no Allow: 204, no preview: echoed with the whole body.
+    let body = "x".repeat(40);
+    let res = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 40\r\n\r\n";
+    s.write_all(format!("{}28\r\n{body}\r\n0\r\n\r\n", respmod(res, "")).as_bytes()).await.unwrap();
+    let r = read_icap(&mut s).await;
+    assert!(r.starts_with("ICAP/1.0 200") && r.contains("res-body="), "{r}");
+    assert_eq!(icap_body(&r), body);
+
+    // The same over max_body_bytes, chunked as Squid does: relayed intact.
+    let body: String = (0..200).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+    let res = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n\r\n";
+    s.write_all(format!("{}32\r\n{}\r\n96\r\n{}\r\n0\r\n\r\n", respmod(res, ""), &body[..50], &body[50..]).as_bytes())
+        .await
+        .unwrap();
+    let r = read_icap(&mut s).await;
+    assert!(r.starts_with("ICAP/1.0 200"), "{r}");
+    assert_eq!(icap_body(&r), body);
+
+    // A preview answered without Allow: 204 may still be a 204 (RFC 3507 4.5).
+    s.write_all(format!("{}10\r\n{}\r\n0\r\n\r\n", respmod(res, "Preview: 16\r\n"), &body[..16]).as_bytes()).await.unwrap();
+    let r = read_icap(&mut s).await;
+    assert!(r.starts_with("ICAP/1.0 204"), "{r}");
+
+    // REQMOD, no Allow: 204: an unmodified POST keeps its body.
+    let http = "POST http://fine.test/up HTTP/1.1\r\nHost: fine.test\r\nContent-Length: 10\r\n\r\n";
+    s.write_all(
+        format!(
+            "REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\nHost: x\r\nEncapsulated: req-hdr=0, req-body={}\r\n\r\n{http}a\r\n0123456789\r\n0\r\n\r\n",
+            http.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let r = read_icap(&mut s).await;
+    assert!(r.starts_with("ICAP/1.0 200") && r.contains("req-body="), "{r}");
+    assert_eq!(icap_body(&r), "0123456789");
+
+    // REQMOD modified (Accept-Encoding rewritten) with a body over
+    // max_body_bytes: new head, body relayed whole, its length kept.
+    let http =
+        "POST http://fine.test/up HTTP/1.1\r\nHost: fine.test\r\nAccept-Encoding: gzip, sdch\r\nContent-Length: 200\r\n\r\n";
+    s.write_all(
+        format!(
+            "REQMOD icap://127.0.0.1/reqmod ICAP/1.0\r\nHost: x\r\nAllow: 204\r\nEncapsulated: req-hdr=0, req-body={}\r\n\r\n{http}c8\r\n{body}\r\n0\r\n\r\n",
+            http.len()
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let r = read_icap(&mut s).await;
+    assert!(r.starts_with("ICAP/1.0 200") && r.contains("accept-encoding: gzip\r\n"), "{r}");
+    assert!(r.contains("content-length: 200\r\n") && !r.contains("sdch"), "{r}");
+    assert_eq!(icap_body(&r), body);
+
+    // The connection is still in step.
+    s.write_all(b"OPTIONS icap://127.0.0.1/respmod ICAP/1.0\r\nHost: x\r\nEncapsulated: null-body=0\r\n\r\n").await.unwrap();
+    assert!(read_icap(&mut s).await.starts_with("ICAP/1.0 200"));
+}
+
+/// The de-chunked encapsulated body of an ICAP reply.
+fn icap_body(reply: &str) -> String {
+    let (_, rest) = reply.split_once("\r\n\r\n").unwrap();
+    let (_, mut chunks) = rest.split_once("\r\n\r\n").unwrap();
+    let mut out = String::new();
+    loop {
+        let (size, after) = chunks.split_once("\r\n").unwrap();
+        let n = usize::from_str_radix(size.split(';').next().unwrap().trim(), 16).unwrap();
+        if n == 0 {
+            return out;
+        }
+        out.push_str(&after[..n]);
+        chunks = &after[n + 2..];
+    }
+}
+
 async fn read_icap(s: &mut tokio::net::TcpStream) -> String {
     let mut buf = vec![0u8; 65536];
     let mut out = Vec::new();

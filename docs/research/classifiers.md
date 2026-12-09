@@ -9,8 +9,9 @@ nav_order: 1
 
 Researched December 2026. Model claims below are the publishers' own unless
 stated. The image model's defaults and a DistilBERT text model have been
-measured: see [Image evaluation](#image-evaluation-december-2026) and
-[Text evaluation](#text-evaluation-december-2026).
+measured: see [Image evaluation](#image-evaluation-december-2026),
+[Text evaluation](#text-evaluation-december-2026) and
+[Toxicity evaluation](#toxicity-evaluation-december-2026).
 
 1. TOC
 {:toc}
@@ -33,6 +34,10 @@ measured: see [Image evaluation](#image-evaluation-december-2026) and
   forum comments. Naive Bayes blocks 18 % of sensitive-but-benign Wikipedia
   articles; fix that in the Bayes model, which first has to be made
   reproducible (its build inputs are not in this repository).
+- **bert-tiny-toxicity is not worth shipping either.** It is fast (63 ms per
+  512-token window) but it is not an NSFW model, and on English comments
+  it was not trained on it flags a quarter to a third of the clean ones
+  ([Toxicity evaluation](#toxicity-evaluation-december-2026)).
 - Remaining cheap wins: decode AVIF, pre-convert models to NNEF.
 
 ## What runs today
@@ -256,12 +261,110 @@ comments the evidence is mixed. The cheaper fix for the 18 % is in the
 Bayes model itself: down-weight anatomical and medical terms, which needs
 the model to be reproducible first.
 
+## Toxicity evaluation (December 2026)
+
+Question: is [yrrhall/bert-tiny-toxicity](https://huggingface.co/yrrhall/bert-tiny-toxicity)
+(a copy of `gravitee-io/bert-tiny-toxicity`) worth shipping, either as a
+cheap stand-in for the NSFW text stage or as a new toxicity filter? Run
+with `crates/core/examples/eval_text.rs` (`--positive-label toxic`,
+`--each` for per-language tables), in the development container. The data
+sets are rebuilt by `tools/eval_data/make_sets.py` (local only, not
+committed). Latency is on one thread of a Xeon Gold 6252 @ 2.1 GHz.
+
+**The model.** BERT-tiny: 2 layers, hidden size 128, 4.4 M parameters,
+of which 3.9 M are the embedding table. It has a single-label softmax head
+(`not-toxic`/`toxic`) and was fine-tuned on
+`gravitee-io/textdetox-multilingual-toxicity-dataset` (14 languages). Its
+vocabulary is English uncased WordPiece (30522 tokens), so Chinese,
+Japanese, Hebrew and Arabic text tokenise poorly. Licence: OpenRAIL++,
+whose use restrictions would have to be passed on to users of the binary.
+
+**Files.**
+
+| File | Size | tract | Note |
+|---|---|---|---|
+| `model.onnx` (published, fp32) | 17.6 MB | runs, any sequence length | 63 ms per 512-token window (onnxruntime: 17.5 ms), 3-4 ms per short comment |
+| `model.quant.onnx` (published, int8) | 29 MB | runs, any length | 1.1 s per window (onnxruntime: 270 ms). It scores differently from the fp32 weights (tables below), so it was probably quantised from a different checkpoint |
+| our export of the safetensors (`tools/hf_text_to_onnx.py`) | 17.6 MB fp32, 4.5 MB int8 | only padded to 512 tokens (a `Flatten` over the mask defeats symbolic shapes) | Scores identical to the published fp32 file |
+
+The harness now accepts Optimum's axis names (`batch_size`,
+`sequence_length`) as well as the export script's (`b`, `s`).
+
+**Data.**
+- *NSFW set:* rebuilt as in [Text evaluation](#text-evaluation-december-2026):
+  500 sexual and 500 unflagged Reddit comments, plus 101 sensitive but
+  benign Wikipedia articles (`tools/eval_data/hard_negatives.txt`). The
+  title list is new, so the Bayes numbers differ from the earlier run:
+  26 % of these articles are blocked, against 18 % before.
+- *Held-out English toxicity:* 500 comments with an OpenAI moderation
+  `harassment` or `hate` score above 0.5 (and `sexual` below 0.1), and 500
+  unflagged ones, from `ifmain/text-moderation-02-large`. The model has not
+  been trained on this data.
+- *textdetox:* 200 toxic and 200 clean texts per language, for 12 languages,
+  from `textdetox/multilingual_toxicity_dataset`. That is the source of the
+  model's training data, and its train/test split is not published, so
+  these scores are probably inflated.
+
+**NSFW set** (score = P(toxic)):
+
+| Scorer | AUC | At 0.5: recall / clean comments flagged | Wikipedia pages flagged |
+|---|---|---|---|
+| Keyword prefilter + Naive Bayes (shipped, 0.8) | 0.70 | 0.10 / 0.8 % | 26 % |
+| bert-tiny fp32 | 0.76 | 0.76 / 39 % | **56 %** |
+| bert-tiny int8 (published) | 0.80 | 0.64 / 21 % | 1 % |
+
+**Held-out English toxicity:**
+
+| Scorer | AUC | Precision / recall / F1 at default | Clean comments flagged |
+|---|---|---|---|
+| Keyword prefilter + Naive Bayes | 0.54 | 0.33 / 0.00 / 0.01 | 0.8 % |
+| Profanity word list (any match) | 0.67 | 0.83 / 0.43 / 0.57 | 8.8 % |
+| bert-tiny fp32 (0.5) | 0.76 | 0.67 / 0.75 / 0.71 | 37 % |
+| bert-tiny int8 (0.5) | 0.79 | 0.74 / 0.68 / 0.71 | 24 % |
+
+**textdetox, F1 at 0.5 (clean texts flagged):**
+
+| | en | de | fr | es | it | ru | uk | hi | ar | he | ja | zh | all |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fp32 | 0.97 (4 %) | 0.92 (12 %) | 0.94 (7 %) | 0.84 (24 %) | 0.85 (19 %) | 0.74 (45 %) | 0.65 (52 %) | 0.88 (18 %) | 0.66 (56 %) | 0.52 (16 %) | 0.77 (34 %) | 0.65 (52 %) | 0.78 (28 %) |
+| int8 (published) | 0.99 (1 %) | 0.97 (3 %) | 0.98 (2 %) | 0.91 (9 %) | 0.90 (13 %) | 0.94 (3 %) | 0.90 (7 %) | 0.95 (4 %) | 0.72 (27 %) | 0.66 (15 %) | 0.79 (16 %) | 0.59 (26 %) | 0.86 (10 %) |
+| profanity list | 0.75 (2 %) | 0.20 (0 %) | 0.79 (1 %) | 0.41 (2 %) | 0.64 (22 %) | 0.19 (1 %) | 0.11 (2 %) | 0.01 (0 %) | 0.11 (1 %) | 0.00 (0 %) | 0.06 (1 %) | 0.06 (2 %) | 0.34 (3 %) |
+
+Findings:
+- **It is not an NSFW detector.** The fp32 weights flag 56 % of the
+  health, anatomy and art articles at 0.5, twice as many as Naive Bayes. The
+  int8 file barely flags them, but it still misses a third of the sexual
+  comments and flags a fifth of the clean ones.
+- **The in-domain scores do not carry over.** On its own data source the
+  int8 model reaches F1 0.99 in English (the model card reports 0.94 on its
+  test split, which suggests our sample overlaps its training data). On
+  English comments it has not seen, F1 drops to 0.71, with a quarter of
+  clean comments flagged. As a filter that blocks or hides text, that is
+  too many false positives for a parental-control default.
+- **Scripts outside the vocabulary are weak** (Arabic, Hebrew, Chinese,
+  Japanese: F1 0.52-0.79 even in-domain).
+- **Cost.** The fp32 graph is cheap enough (63 ms per 512-token window in
+  tract, a few ms per comment), but adds 17.6 MB to the binary. The better
+  int8 file is 29 MB and too slow (1.1 s per window). Our own int8 export
+  is small (4.5 MB) but scores like the fp32 weights, and tract can only run
+  it at a fixed 512 tokens.
+- Side finding: the Italian profanity list flags 22 % of clean Italian
+  texts; the other lists stay under 3 %. That list deserves a review.
+
+Recommendation: **do not ship bert-tiny-toxicity.** It does not help the
+NSFW text stage. As a separate toxicity or bullying filter it would need
+(1) a product decision on what to do with toxic text on a web page (block,
+hide comments, censor), (2) a held-out evaluation on page text rather than
+comments, and (3) a model that generalises better than this one. If that
+feature is wanted, revisit with a multilingual-vocabulary model of
+similar size, and quantise it ourselves for tract.
+
 ## Text model candidates (toxicity)
 
 | Model | Size | Notes |
 |---|---|---|
 | [MiniLMv2-toxic-jigsaw-onnx](https://huggingface.co/minuva/MiniLMv2-toxic-jigsaw-onnx) | small int8 | English only, toxicity (insults, threats), not adult content. |
-| [bert-tiny / bert-mini toxicity](https://huggingface.co/yrrhall/bert-tiny-toxicity) | tiny int8 | Multilingual toxicity, weak per-language scores. |
+| [bert-tiny toxicity](https://huggingface.co/yrrhall/bert-tiny-toxicity) | 17.6 MB fp32, 29 MB int8 | Evaluated, dropped: see [Toxicity evaluation](#toxicity-evaluation-december-2026). |
 | [multilingual-toxic-xlm-roberta int8](https://huggingface.co/mijuanlo/multilingual-toxic-xlm-roberta-dynamic-quantized) | 279 MB | Has an "obscene" label; far too big to embed. |
 
 None of these answers "is this page adult content".

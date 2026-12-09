@@ -18,7 +18,7 @@ VOLUME ["/data"]
 # First run only: listen on the container interface. docker-compose.yml
 # publishes the UI on the host's loopback.
 ENV WEBFILTER_MGMT_HOST=0.0.0.0
-EXPOSE 8080 1080 8000
+EXPOSE 8080 1080 8000 1344
 ENTRYPOINT ["/usr/local/bin/webfilter"]
 CMD ["run", "--settings", "/data/config/settings.json"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

@@ -1,0 +1,13 @@
+{
+  "name": "default",
+  "url_filter": {
+    "enabled": true,
+    "mode": "blacklist",
+    "block": ["blocked.test", "*/forbidden"]
+  },
+  "text_classifier": {
+    "enabled": true,
+    "mode": "censor",
+    "threshold": 0.8
+  }
+}

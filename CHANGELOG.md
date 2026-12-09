@@ -7,6 +7,27 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+### Fixed
+- ICAP: bodies are no longer lost behind Squid. When Squid leaves out
+  `Allow: 204` (large or chunked messages), unmodified responses came back
+  empty and request bodies were dropped; they are now echoed whole.
+  Uploads larger than `icap.max_body_bytes` no longer hang. Rewritten
+  requests (for example a narrowed `Accept-Encoding`) were cut to
+  `max_body_bytes`; their bodies are now relayed unchanged. A `204` is
+  answered to a preview even without `Allow: 204`, as RFC 3507 allows.
+- ICAP: `HEAD` and other body-less responses with changed headers keep their
+  `Content-Length` and are sent with `null-body`.
+- Squid example `4-transparent-intercept.conf` did not start on Squid 6
+  (an ordinary forward port is required). The ssl-bump examples now say how
+  to create `/var/lib/squid/ssl_db`.
+
+### Added
+- `tests/squid/run.sh`: every Squid example, ICAP over TLS and Squid
+  without preview, tested in Docker against a real Squid 6 with all HTTP
+  methods, large bodies and HTTPS bumping; also run in CI.
+- `docker/dev.sh`: a development container (Rust toolchain and the Python
+  model tools) for building and testing without installing anything else.
+
 ## [0.1.5] - 2026-12-04
 
 ### Added

@@ -54,6 +54,30 @@ jobs:
           name: webfilter-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.exe }}
 
+  squid-icap:
+    # The ICAP service behind a real Squid, for every docs/examples/squid
+    # setup (tests/squid/run.sh).
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@v2
+      # Static, so it runs in the test containers whatever the runner's glibc.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked -p webfilter --target x86_64-unknown-linux-musl
+      - run: tests/squid/run.sh
+        env:
+          WEBFILTER_BIN: target/x86_64-unknown-linux-musl/debug/webfilter
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: squid-icap-logs
+          path: tests/squid/.out/
+          include-hidden-files: true
+
   docker:
     needs: test
     runs-on: ubuntu-latest
