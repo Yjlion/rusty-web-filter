@@ -67,6 +67,12 @@ jobs:
       - run: tests/squid/run.sh
         env:
           WEBFILTER_BIN: target/debug/webfilter
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: squid-icap-logs
+          path: tests/squid/.out/
+          include-hidden-files: true
 
   docker:
     needs: test
