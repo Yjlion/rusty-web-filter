@@ -6,8 +6,9 @@
 #   tests/squid/run.sh [SETUP...]        # default: all
 #   WEBFILTER_BIN=path/to/webfilter tests/squid/run.sh
 #
-# The binary must run on Debian trixie (glibc); by default the debug build
-# from docker/dev.sh is copied out of its target volume.
+# The binary runs in a Debian trixie container (glibc 2.41): give a static
+# musl build, or one built against an older glibc. By default the debug
+# build from docker/dev.sh (Debian bookworm) is copied out of its volume.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)

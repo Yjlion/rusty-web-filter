@@ -131,7 +131,8 @@ the client through Squid with an iptables `REDIRECT`, as a router would.
 ```bash
 tests/squid/run.sh                    # every setup (builds the binary with docker/dev.sh)
 tests/squid/run.sh 2-ssl-bump         # one setup
-WEBFILTER_BIN=target/debug/webfilter tests/squid/run.sh   # a binary built elsewhere (glibc)
+WEBFILTER_BIN=target/x86_64-unknown-linux-musl/debug/webfilter tests/squid/run.sh
+                                      # a binary built elsewhere: static musl, or glibc <= 2.41
 ```
 
 Each setup runs this matrix over HTTP, and also over HTTPS where Squid

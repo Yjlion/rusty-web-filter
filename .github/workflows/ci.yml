@@ -62,11 +62,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p webfilter
+      # Static, so it runs in the test containers whatever the runner's glibc.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked -p webfilter --target x86_64-unknown-linux-musl
       - run: tests/squid/run.sh
         env:
-          WEBFILTER_BIN: target/debug/webfilter
+          WEBFILTER_BIN: target/x86_64-unknown-linux-musl/debug/webfilter
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
