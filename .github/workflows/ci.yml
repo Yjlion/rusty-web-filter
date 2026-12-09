@@ -54,6 +54,20 @@ jobs:
           name: webfilter-${{ matrix.target }}
           path: target/${{ matrix.target }}/release/${{ matrix.exe }}
 
+  squid-icap:
+    # The ICAP service behind a real Squid, for every docs/examples/squid
+    # setup (tests/squid/run.sh).
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked -p webfilter
+      - run: tests/squid/run.sh
+        env:
+          WEBFILTER_BIN: target/debug/webfilter
+
   docker:
     needs: test
     runs-on: ubuntu-latest

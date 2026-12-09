@@ -10,7 +10,6 @@
 
 use std::sync::Arc;
 
-use bytes::{Bytes, BytesMut};
 use http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use url::Url;
@@ -121,41 +120,107 @@ pub async fn read_request_head<R: AsyncBufReadExt + Unpin>(r: &mut R) -> std::io
     Ok(req)
 }
 
-/// Read a chunked body up to `limit` bytes (the rest is discarded and
-/// reported as truncated). Returns (body, ieof, truncated).
-pub async fn read_chunked<R: AsyncBufReadExt + Unpin>(r: &mut R, limit: usize) -> std::io::Result<(Vec<u8>, bool, bool)> {
-    let mut buf = Vec::new();
-    let mut truncated = false;
+/// Where a chunked body read stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tail {
+    /// The terminating zero-size chunk was read (`ieof` set on it).
+    Done { ieof: bool },
+    /// `limit` was reached: `in_chunk` bytes of the current chunk are still
+    /// unread, then more chunks. The stream must be relayed or drained.
+    Overflow { in_chunk: usize },
+}
+
+impl Tail {
+    pub fn overflowed(self) -> bool {
+        matches!(self, Tail::Overflow { .. })
+    }
+}
+
+async fn chunk_size<R: AsyncBufReadExt + Unpin>(r: &mut R) -> std::io::Result<(usize, bool)> {
+    let line = read_line(r, 1024).await?;
+    let (size, ext) = line.split_once(';').unwrap_or((line.as_str(), ""));
+    let n = usize::from_str_radix(size.trim(), 16).map_err(|_| std::io::Error::other(format!("bad chunk size {size:?}")))?;
+    Ok((n, ext.split(';').any(|p| p.trim().eq_ignore_ascii_case("ieof"))))
+}
+
+async fn chunk_end<R: AsyncBufReadExt + Unpin>(r: &mut R) -> std::io::Result<()> {
+    if !read_line(r, 2).await?.is_empty() {
+        return Err(std::io::Error::other("expected CRLF after chunk"));
+    }
+    Ok(())
+}
+
+async fn trailers<R: AsyncBufReadExt + Unpin>(r: &mut R) -> std::io::Result<()> {
+    while !read_line(r, 1024).await?.is_empty() {}
+    Ok(())
+}
+
+/// Append a chunked body to `buf` until it ends or `buf` reaches `limit`;
+/// in the latter case the rest stays unread (see [`Tail::Overflow`]).
+pub async fn read_chunks<R: AsyncBufReadExt + Unpin>(r: &mut R, buf: &mut Vec<u8>, limit: usize) -> std::io::Result<Tail> {
     loop {
-        let line = read_line(r, 1024).await?;
-        let (size, ext) = match line.split_once(';') {
-            Some((s, e)) => (s, e),
-            None => (line.as_str(), ""),
-        };
-        let size =
-            usize::from_str_radix(size.trim(), 16).map_err(|_| std::io::Error::other(format!("bad chunk size {size:?}")))?;
+        let (size, ieof) = chunk_size(r).await?;
         if size == 0 {
-            loop {
-                if read_line(r, 1024).await?.is_empty() {
-                    break;
-                }
-            }
-            let ieof = ext.split(';').any(|p| p.trim().eq_ignore_ascii_case("ieof"));
-            return Ok((buf, ieof, truncated));
+            trailers(r).await?;
+            return Ok(Tail::Done { ieof });
         }
-        let room = limit.saturating_sub(buf.len());
-        let take = size.min(room);
+        let take = size.min(limit.saturating_sub(buf.len()));
         let start = buf.len();
         buf.resize(start + take, 0);
         r.read_exact(&mut buf[start..]).await?;
         if size > take {
-            truncated = true;
-            tokio::io::copy(&mut (&mut *r).take((size - take) as u64), &mut tokio::io::sink()).await?;
+            return Ok(Tail::Overflow { in_chunk: size - take });
         }
-        if !read_line(r, 2).await?.is_empty() {
-            return Err(std::io::Error::other("expected CRLF after chunk"));
+        chunk_end(r).await?;
+    }
+}
+
+/// Read and discard what is left of a body after [`read_chunks`].
+async fn drain<R: AsyncBufReadExt + Unpin>(r: &mut R, tail: Tail) -> std::io::Result<()> {
+    let Tail::Overflow { in_chunk } = tail else { return Ok(()) };
+    let mut skip = in_chunk;
+    loop {
+        tokio::io::copy(&mut (&mut *r).take(skip as u64), &mut tokio::io::sink()).await?;
+        chunk_end(r).await?;
+        let (size, _) = chunk_size(r).await?;
+        if size == 0 {
+            return trailers(r).await;
+        }
+        skip = size;
+    }
+}
+
+/// Write `prefix` as a chunk, then relay the rest of the client's body
+/// (if `tail` overflowed) chunk by chunk, then the last chunk.
+async fn relay<R, W>(r: &mut R, w: &mut W, prefix: &[u8], tail: Tail) -> std::io::Result<()>
+where
+    R: AsyncBufReadExt + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if !prefix.is_empty() {
+        w.write_all(format!("{:x}\r\n", prefix.len()).as_bytes()).await?;
+        w.write_all(prefix).await?;
+        w.write_all(b"\r\n").await?;
+    }
+    if let Tail::Overflow { in_chunk } = tail {
+        let mut size = in_chunk;
+        loop {
+            w.write_all(format!("{size:x}\r\n").as_bytes()).await?;
+            let n = tokio::io::copy(&mut (&mut *r).take(size as u64), w).await?;
+            if n != size as u64 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            chunk_end(r).await?;
+            w.write_all(b"\r\n").await?;
+            let (next, _) = chunk_size(r).await?;
+            if next == 0 {
+                trailers(r).await?;
+                break;
+            }
+            size = next;
         }
     }
+    w.write_all(b"0\r\n\r\n").await
 }
 
 fn chunked(body: &[u8]) -> Vec<u8> {
@@ -190,8 +255,9 @@ pub enum IcapReply {
     Options(Vec<(String, String)>),
     /// An encapsulated HTTP request head (+ optional body).
     Request(Vec<u8>, Option<Vec<u8>>),
-    /// An encapsulated HTTP response head + body.
-    Response(Vec<u8>, Vec<u8>),
+    /// An encapsulated HTTP response head + optional body (none for HEAD,
+    /// 204 and 304 responses).
+    Response(Vec<u8>, Option<Vec<u8>>),
 }
 
 pub fn render_reply(code: u16, istag: &str, reply: &IcapReply) -> Vec<u8> {
@@ -205,7 +271,14 @@ pub fn render_reply(code: u16, istag: &str, reply: &IcapReply) -> Vec<u8> {
             };
             (e, h.clone(), b.as_deref())
         }
-        IcapReply::Response(h, b) => (format!("res-hdr=0, res-body={}", h.len()), h.clone(), Some(b.as_slice())),
+        IcapReply::Response(h, b) => {
+            let e = if b.is_some() {
+                format!("res-hdr=0, res-body={}", h.len())
+            } else {
+                format!("res-hdr=0, null-body={}", h.len())
+            };
+            (e, h.clone(), b.as_deref())
+        }
         IcapReply::Options(hs) => {
             for (k, v) in hs {
                 head.push_str(&format!("{k}: {v}\r\n"));
@@ -220,6 +293,14 @@ pub fn render_reply(code: u16, istag: &str, reply: &IcapReply) -> Vec<u8> {
     if let Some(b) = body {
         out.extend_from_slice(&chunked(b));
     }
+    out
+}
+
+/// A 200 whose encapsulated body follows as a stream (see [`relay`]).
+fn render_relay_head(istag: &str, part: &str, head: &[u8]) -> Vec<u8> {
+    let mut out = format!("ICAP/1.0 200 OK\r\nISTag: {istag}\r\nEncapsulated: {part}-hdr=0, {part}-body={}\r\n\r\n", head.len())
+        .into_bytes();
+    out.extend_from_slice(head);
     out
 }
 
@@ -276,9 +357,12 @@ fn parse_res_head(b: &[u8]) -> Option<HttpResHead> {
     Some(HttpResHead { status: r.code?, reason: r.reason.unwrap_or("").to_string(), headers: to_headers(r.headers) })
 }
 
+/// `body_len`: the length of the body sent with this head, or `None` to keep
+/// the message's own `Content-Length` (body relayed unchanged, or no body as
+/// for HEAD). `Transfer-Encoding` is always dropped: ICAP carries the body.
 fn write_headers(out: &mut String, h: &HeaderMap, body_len: Option<usize>) {
     for (k, v) in h {
-        if k == http::header::CONTENT_LENGTH || k == http::header::TRANSFER_ENCODING {
+        if k == http::header::TRANSFER_ENCODING || (k == http::header::CONTENT_LENGTH && body_len.is_some()) {
             continue;
         }
         out.push_str(&format!("{}: {}\r\n", k, String::from_utf8_lossy(v.as_bytes())));
@@ -295,14 +379,14 @@ fn render_req_head(method: &Method, target: &str, h: &HeaderMap, body_len: Optio
     s.into_bytes()
 }
 
-fn render_res_head(status: u16, reason: &str, h: &HeaderMap, body_len: usize) -> Vec<u8> {
+fn render_res_head(status: u16, reason: &str, h: &HeaderMap, body_len: Option<usize>) -> Vec<u8> {
     let reason = if reason.is_empty() {
         StatusCode::from_u16(status).ok().and_then(|s| s.canonical_reason()).unwrap_or("")
     } else {
         reason
     };
     let mut s = format!("HTTP/1.1 {status} {reason}\r\n");
-    write_headers(&mut s, h, Some(body_len));
+    write_headers(&mut s, h, body_len);
     s.into_bytes()
 }
 
@@ -328,6 +412,17 @@ fn absolute_url(h: &HttpReqHead, icap_uri: &str) -> Option<Url> {
     let host = h.headers.get(http::header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     let https = host.ends_with(":443") || icap_uri.to_ascii_lowercase().starts_with("icaps://");
     Url::parse(&format!("{}://{host}{}", if https { "https" } else { "http" }, h.target)).ok()
+}
+
+/// What [`Service::decide`] concluded.
+enum Decision {
+    /// Leave the message alone: 204 where allowed, else echo it.
+    Unmodified,
+    /// A complete answer.
+    Reply(IcapReply),
+    /// Send this (request or response) head, then the client's body
+    /// unchanged: used once the body is too large to hold.
+    Relay(Vec<u8>),
 }
 
 struct Service {
@@ -420,10 +515,13 @@ impl Service {
         self.finish(txn).await;
         let r = txn.flow.response.as_ref().unwrap();
         let body = r.body_bytes().cloned().unwrap_or_default().to_vec();
-        IcapReply::Response(render_res_head(r.status.as_u16(), "", &r.headers, body.len()), body)
+        IcapReply::Response(render_res_head(r.status.as_u16(), "", &r.headers, Some(body.len())), Some(body))
     }
 
     /// Decide with the body so far. None = ask for the rest (100 Continue).
+    /// `truncated`: the body stopped at `max_body_bytes` and the rest is
+    /// still unread, so the only answers that can carry it are
+    /// `Unmodified` and `Relay`.
     async fn decide(
         &self,
         ireq: &IcapRequest,
@@ -431,29 +529,33 @@ impl Service {
         body: &[u8],
         complete: bool,
         truncated: bool,
-    ) -> Option<IcapReply> {
+    ) -> Option<Decision> {
         if txn.is_none() {
             *txn = self.request_phase(ireq).await;
         }
-        let Some(t) = txn.as_mut() else { return Some(IcapReply::NoContent) };
+        let Some(t) = txn.as_mut() else { return Some(Decision::Unmodified) };
         if t.blocked {
-            return Some(self.block_reply(t).await);
+            return Some(Decision::Reply(self.block_reply(t).await));
         }
         if ireq.method == "REQMOD" {
             if !t.request_modified {
-                return Some(IcapReply::NoContent);
+                return Some(Decision::Unmodified);
             }
             if ireq.has_body && !complete {
                 return None;
             }
+            if truncated {
+                return Some(Decision::Relay(render_req_head(&t.req.method, &t.req.target, &t.req.headers, None)));
+            }
             let b = ireq.has_body.then(|| body.to_vec());
-            return Some(IcapReply::Request(
-                render_req_head(&t.req.method, &t.req.target, &t.req.headers, b.as_ref().map(|b| b.len())),
+            let len = b.as_ref().map(|b| b.len());
+            return Some(Decision::Reply(IcapReply::Request(
+                render_req_head(&t.req.method, &t.req.target, &t.req.headers, len),
                 b,
-            ));
+            )));
         }
         // RESPMOD
-        let Some(res) = ireq.res_head.as_deref().and_then(parse_res_head) else { return Some(IcapReply::NoContent) };
+        let Some(res) = ireq.res_head.as_deref().and_then(parse_res_head) else { return Some(Decision::Unmodified) };
         if t.flow.response.is_none() {
             t.flow.response = Some(FlowResponse {
                 status: StatusCode::from_u16(res.status).unwrap_or(StatusCode::OK),
@@ -466,7 +568,7 @@ impl Service {
             if !complete {
                 return None;
             }
-            return Some(IcapReply::Response(render_res_head(status, "", &h, body.len()), body.to_vec()));
+            return Some(header_only(status, &h, ireq.has_body, body, truncated));
         }
         let declared =
             res.headers.get(http::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<i64>().ok());
@@ -479,21 +581,16 @@ impl Service {
             self.finish(t).await;
             let r = t.flow.response.as_ref().unwrap();
             if r.headers == res.headers && r.status.as_u16() == res.status {
-                return Some(IcapReply::NoContent);
+                return Some(Decision::Unmodified);
             }
             // Headers changed (e.g. Alt-Svc stripped): re-send them with the
             // untouched body (which keeps its Content-Encoding).
-            t.header_change = Some((r.status.as_u16(), r.headers.clone()));
-            if !ireq.has_body {
-                return Some(IcapReply::Response(render_res_head(r.status.as_u16(), "", &r.headers, 0), vec![]));
-            }
-            if truncated || !complete {
-                if truncated {
-                    return Some(IcapReply::NoContent);
-                }
+            let (status, h) = (r.status.as_u16(), r.headers.clone());
+            t.header_change = Some((status, h.clone()));
+            if ireq.has_body && !complete {
                 return None;
             }
-            return Some(IcapReply::Response(render_res_head(r.status.as_u16(), "", &r.headers, body.len()), body.to_vec()));
+            return Some(header_only(status, &h, ireq.has_body, body, truncated));
         }
         if !complete {
             return None;
@@ -501,7 +598,7 @@ impl Service {
         let enc = res.headers.get(http::header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("").to_string();
         let Some(decoded) = decode(body, &enc, self.cfg.max_body_bytes as usize * 4) else {
             self.finish(t).await;
-            return Some(IcapReply::NoContent);
+            return Some(Decision::Unmodified);
         };
         if let Some(r) = t.flow.response.as_mut() {
             r.set_body(decoded.clone());
@@ -518,11 +615,25 @@ impl Service {
             h.remove(http::header::TRANSFER_ENCODING);
         }
         if out[..] == decoded[..] && h_after == h_cmp && r.status.as_u16() == res.status {
-            return Some(IcapReply::NoContent);
+            return Some(Decision::Unmodified);
         }
         let rs = if r.status.as_u16() == res.status { res.reason.as_str() } else { "" };
-        Some(IcapReply::Response(render_res_head(r.status.as_u16(), rs, &h_after, out.len()), out.to_vec()))
+        Some(Decision::Reply(IcapReply::Response(
+            render_res_head(r.status.as_u16(), rs, &h_after, Some(out.len())),
+            Some(out.to_vec()),
+        )))
     }
+}
+
+/// A response whose headers changed but whose body is passed on untouched.
+fn header_only(status: u16, h: &HeaderMap, has_body: bool, body: &[u8], truncated: bool) -> Decision {
+    if !has_body {
+        return Decision::Reply(IcapReply::Response(render_res_head(status, "", h, None), None));
+    }
+    if truncated {
+        return Decision::Relay(render_res_head(status, "", h, None));
+    }
+    Decision::Reply(IcapReply::Response(render_res_head(status, "", h, Some(body.len())), Some(body.to_vec())))
 }
 
 pub async fn serve<IO>(engine: Arc<Engine>, io: IO, conn: ConnInfo)
@@ -558,44 +669,85 @@ where
                 ("Options-TTL".into(), "600".into()),
             ]),
             "REQMOD" | "RESPMOD" => {
-                let max = cfg.max_body_bytes.max(1) as usize;
+                // Never truncate inside the preview: the client is waiting
+                // for 100 Continue at its end.
+                let max = (cfg.max_body_bytes.max(1) as usize).max(preview);
                 let mut txn = None;
-                let mut body = BytesMut::new();
-                let mut truncated = false;
-                let mut complete = !ireq.has_body;
+                let mut body = Vec::new();
+                let mut tail = Tail::Done { ieof: true };
                 if ireq.has_body {
-                    let Ok((b, ieof, t)) = read_chunked(&mut r, max).await else { return };
-                    body.extend_from_slice(&b);
-                    truncated = t;
-                    complete = ireq.preview.is_none() || ieof;
+                    let Ok(t) = read_chunks(&mut r, &mut body, max).await else { return };
+                    tail = t;
                 }
-                match svc.decide(&ireq, &mut txn, &body, complete, truncated).await {
-                    Some(rep) => {
-                        if ireq.preview.is_none() || complete {
-                            rep
-                        } else {
-                            // Decided on the preview; the client sends nothing more.
-                            rep
-                        }
+                // The client sent a preview and waits for our verdict on it.
+                let in_preview = ireq.has_body && ireq.preview.is_some() && tail == Tail::Done { ieof: false };
+                let mut answered_preview = in_preview;
+                let mut decision = svc.decide(&ireq, &mut txn, &body, !in_preview, tail.overflowed()).await;
+                if decision.is_none() {
+                    if !in_preview || w.write_all(b"ICAP/1.0 100 Continue\r\n\r\n").await.is_err() {
+                        return;
                     }
-                    None => {
-                        if w.write_all(b"ICAP/1.0 100 Continue\r\n\r\n").await.is_err() {
+                    answered_preview = false;
+                    let Ok(t) = read_chunks(&mut r, &mut body, max).await else { return };
+                    tail = t;
+                    decision = svc.decide(&ireq, &mut txn, &body, true, tail.overflowed()).await;
+                }
+                let decision = decision.unwrap_or(Decision::Unmodified);
+                // A 204 is always allowed in answer to a preview (RFC 3507
+                // 4.5); otherwise only with `Allow: 204`. Squid leaves that
+                // out when it cannot keep a copy of the body (large or of
+                // unknown length), so then the message is echoed back.
+                let res = match decision {
+                    Decision::Unmodified if answered_preview || ireq.allow_204 => {
+                        if drain(&mut r, tail).await.is_err() {
                             return;
                         }
-                        let Ok((rest, _, t)) = read_chunked(&mut r, max.saturating_sub(body.len())).await else { return };
-                        body.extend_from_slice(&rest);
-                        let full = Bytes::from(body.clone());
-                        svc.decide(&ireq, &mut txn, &full, true, truncated || t).await.unwrap_or(IcapReply::NoContent)
+                        w.write_all(&render_reply(204, &istag(&engine), &IcapReply::NoContent)).await
                     }
+                    Decision::Unmodified => match echo_unmodified(&ireq) {
+                        Some((part, head)) if ireq.has_body => {
+                            match w.write_all(&render_relay_head(&istag(&engine), part, &head)).await {
+                                Ok(()) => relay(&mut r, &mut w, &body, tail).await,
+                                Err(e) => Err(e),
+                            }
+                        }
+                        Some(("res", head)) => {
+                            w.write_all(&render_reply(200, &istag(&engine), &IcapReply::Response(head, None))).await
+                        }
+                        Some((_, head)) => {
+                            w.write_all(&render_reply(200, &istag(&engine), &IcapReply::Request(head, None))).await
+                        }
+                        None => w.write_all(&render_reply(204, &istag(&engine), &IcapReply::NoContent)).await,
+                    },
+                    Decision::Relay(head) => {
+                        let part = if ireq.method == "REQMOD" { "req" } else { "res" };
+                        match w.write_all(&render_relay_head(&istag(&engine), part, &head)).await {
+                            Ok(()) => relay(&mut r, &mut w, &body, tail).await,
+                            Err(e) => Err(e),
+                        }
+                    }
+                    Decision::Reply(rep) => {
+                        // A final answer to a preview ends the message; past
+                        // it, unread body bytes are skipped.
+                        if !answered_preview && drain(&mut r, tail).await.is_err() {
+                            return;
+                        }
+                        w.write_all(&render_reply(200, &istag(&engine), &rep)).await
+                    }
+                };
+                if res.is_err() {
+                    return;
                 }
+                if ireq.header("Connection").is_some_and(|c| c.eq_ignore_ascii_case("close")) {
+                    return;
+                }
+                continue;
             }
             _ => IcapReply::Status(501),
         };
-        let (code, reply) = match reply {
-            IcapReply::Status(c) => (c, IcapReply::Status(c)),
-            IcapReply::NoContent if !ireq.allow_204 => (200, echo_unmodified(&ireq)),
-            IcapReply::NoContent => (204, IcapReply::NoContent),
-            r => (200, r),
+        let code = match &reply {
+            IcapReply::Status(c) => *c,
+            _ => 200,
         };
         if w.write_all(&render_reply(code, &istag(&engine), &reply)).await.is_err() {
             return;
@@ -606,20 +758,15 @@ where
     }
 }
 
-/// Without `Allow: 204` an unmodified answer must echo the message back.
-fn echo_unmodified(ireq: &IcapRequest) -> IcapReply {
+/// The part (`req`/`res`) and head to echo for an unmodified message when a
+/// 204 is not allowed: the response for RESPMOD, else the request.
+fn echo_unmodified(ireq: &IcapRequest) -> Option<(&'static str, Vec<u8>)> {
     if ireq.method == "RESPMOD"
         && let Some(h) = &ireq.res_head
     {
-        // Body was consumed; echo the head with an empty body is wrong for
-        // large bodies, but clients that omit Allow: 204 are rare (Squid
-        // always sends it). Keep the head intact.
-        return IcapReply::Response(h.clone(), vec![]);
+        return Some(("res", h.clone()));
     }
-    if let Some(h) = &ireq.req_head {
-        return IcapReply::Request(h.clone(), None);
-    }
-    IcapReply::Status(200)
+    ireq.req_head.clone().map(|h| ("req", h))
 }
 
 #[cfg(test)]
@@ -642,10 +789,54 @@ mod tests {
         assert_eq!(q.client_ip().as_deref(), Some("10.0.0.9"));
         assert_eq!(q.req_head.as_deref(), Some(&http[..]));
         let mut c = BufReader::new(&b"5\r\nhello\r\n0; ieof\r\n\r\n"[..]);
-        assert_eq!(read_chunked(&mut c, 3).await.unwrap(), (b"hel".to_vec(), true, true));
-        let out = render_reply(200, "\"t\"", &IcapReply::Response(b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), b"ab".to_vec()));
+        let mut b = vec![];
+        assert_eq!(read_chunks(&mut c, &mut b, 10).await.unwrap(), Tail::Done { ieof: true });
+        assert_eq!(b, b"hello");
+        let out = render_reply(200, "\"t\"", &IcapReply::Response(b"HTTP/1.1 200 OK\r\n\r\n".to_vec(), Some(b"ab".to_vec())));
         let s = String::from_utf8(out).unwrap();
         assert!(s.contains("Encapsulated: res-hdr=0, res-body=19\r\n\r\nHTTP/1.1 200 OK\r\n\r\n2\r\nab\r\n0\r\n\r\n"));
         assert_eq!(methods_for_service("icap://h/respmod"), "RESPMOD");
+    }
+
+    const BODY: &[u8] = b"5\r\nhello\r\n6\r\n world\r\n0\r\n\r\nNEXT";
+
+    #[tokio::test]
+    async fn overflow_then_relay() {
+        let mut r = BufReader::new(BODY);
+        let mut b = vec![];
+        let tail = read_chunks(&mut r, &mut b, 7).await.unwrap();
+        assert_eq!((b.as_slice(), tail), (&b"hello w"[..], Tail::Overflow { in_chunk: 4 }));
+        let mut out = vec![];
+        relay(&mut r, &mut out, &b, tail).await.unwrap();
+        assert_eq!(out, b"7\r\nhello w\r\n4\r\norld\r\n0\r\n\r\n");
+        // The stream is left at the next message.
+        let mut rest = String::new();
+        r.read_to_string(&mut rest).await.unwrap();
+        assert_eq!(rest, "NEXT");
+    }
+
+    #[tokio::test]
+    async fn overflow_then_drain() {
+        for limit in [0, 3, 5, 8] {
+            let mut r = BufReader::new(BODY);
+            let mut b = vec![];
+            let tail = read_chunks(&mut r, &mut b, limit).await.unwrap();
+            assert!(tail.overflowed());
+            drain(&mut r, tail).await.unwrap();
+            let mut rest = String::new();
+            r.read_to_string(&mut rest).await.unwrap();
+            assert_eq!(rest, "NEXT", "limit {limit}");
+        }
+    }
+
+    #[test]
+    fn heads_keep_content_length_only_when_relayed() {
+        let mut h = HeaderMap::new();
+        h.insert("content-length", "99".parse().unwrap());
+        h.insert("transfer-encoding", "chunked".parse().unwrap());
+        let kept = String::from_utf8(render_res_head(200, "", &h, None)).unwrap();
+        assert!(kept.contains("content-length: 99") && !kept.contains("chunked"), "{kept}");
+        let set = String::from_utf8(render_res_head(200, "", &h, Some(3))).unwrap();
+        assert!(set.contains("Content-Length: 3") && !set.contains("99"), "{set}");
     }
 }

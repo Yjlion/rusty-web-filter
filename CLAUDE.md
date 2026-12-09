@@ -12,10 +12,15 @@ for what was deliberately done differently.
 
 ## Build / test
 
+All development runs in Docker: prefix commands with `docker/dev.sh`
+(Rust toolchain + Python model tools; cargo registry and `target/` in named
+volumes). `tests/squid/run.sh` is the Squid/ICAP integration test.
+
 ```bash
-cargo build -p webfilter                 # dev build (deps are optimised: see Cargo.toml)
-cargo test --workspace                   # unit + e2e tests (tests/ spin up real origins)
-cargo build --release -p webfilter       # fat LTO: slow, only for shipping
+docker/dev.sh cargo build -p webfilter            # dev build (deps are optimised: see Cargo.toml)
+docker/dev.sh cargo test --workspace              # unit + e2e tests (tests/ spin up real origins)
+docker/dev.sh cargo build --release -p webfilter  # fat LTO: slow, only for shipping
+tests/squid/run.sh                                # ICAP behind real Squid, all example setups
 ```
 
 Never use `--release` for tests: the release profile is fat-LTO and takes

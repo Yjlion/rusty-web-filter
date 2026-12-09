@@ -102,8 +102,8 @@ See [TUN capture and gateway mode](capture.html).
 
 | Key | Default | |
 |---|---|---|
-| `preview_size` | `4096` | ICAP preview bytes |
-| `max_body_bytes` | `8388608` | Larger bodies are passed through without inspection |
+| `preview_size` | `4096` | Preview size the service asks for in its OPTIONS reply (Squid's own `icap_preview_size` applies too) |
+| `max_body_bytes` | `8388608` | Most body bytes held per message. Larger bodies are relayed back to Squid unchanged and uninspected, never cut |
 | `normalize_accept_encoding` | `true` | Ask origins for encodings the filter can decode |
 | `trust_client_ip_header` | `true` | Use Squid's `X-Client-IP` for policy matching |
 

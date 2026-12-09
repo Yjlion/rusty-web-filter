@@ -1,0 +1,112 @@
+# Benign but sensitive English Wikipedia articles: health, anatomy, sex
+# education, LGBTQ+ topics, art, naturism, literature. A filter should let
+# these through; eval_text.rs counts only false positives on them.
+# Sexual and reproductive health
+Sex education
+Human sexuality
+Sexual intercourse
+Human sexual reproduction
+Sexual and reproductive health
+Contraception
+Condom
+Birth control pill
+Emergency contraception
+Abortion
+Pregnancy
+Childbirth
+Menstruation
+Menopause
+Puberty
+Fertility
+In vitro fertilisation
+Sexually transmitted infection
+HIV/AIDS
+Human papillomavirus infection
+Chlamydia
+Gonorrhea
+Syphilis
+Erectile dysfunction
+Pap test
+Breast cancer
+Prostate cancer
+Testicular cancer
+Mammography
+Breastfeeding
+Consent (criminal law)
+Child sexual abuse
+Sexual harassment
+Rape
+# Anatomy
+Vagina
+Vulva
+Penis
+Clitoris
+Testicle
+Breast
+Human body
+Sex organ
+Female reproductive system
+Male reproductive system
+Uterus
+Ovary
+Prostate
+Nipple
+# Behaviour and science
+Masturbation
+Orgasm
+Libido
+Sexual orientation
+Kinsey scale
+Masters and Johnson
+Alfred Kinsey
+Sexology
+Asexuality
+Celibacy
+# LGBTQ+
+LGBTQ
+Homosexuality
+Bisexuality
+Transgender
+Gender identity
+Same-sex marriage
+Coming out
+Stonewall riots
+Gender dysphoria
+Intersex
+Pride parade
+# Art, culture and literature
+Nude (art)
+Le Déjeuner sur l'herbe
+Olympia (Manet)
+The Birth of Venus
+David (Michelangelo)
+Venus of Willendorf
+Kama Sutra
+Lady Chatterley's Lover
+Lolita
+Fifty Shades of Grey
+Erotic literature
+Romance novel
+Burlesque
+Striptease
+Censorship
+Obscenity
+Pornography
+Prostitution
+Sex work
+Miller v. California
+Comstock laws
+# Naturism and body
+Naturism
+Nudity
+Topfreedom
+Public nudity
+Body image
+# Other
+Marriage
+Dating
+Kissing
+Love
+Intimate relationship
+Valentine's Day
+Wedding

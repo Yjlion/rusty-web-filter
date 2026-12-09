@@ -1,0 +1,16 @@
+{
+  "proxy_listen": ["icap@127.0.0.1:1344", "icaps@127.0.0.1:11344"],
+  "mgmt_host": "127.0.0.1",
+  "mgmt_port": 8000,
+  "cert_dir": "/data/certs",
+  "policies_dir": "/data/policies",
+  "logs_dir": "/data/logs",
+  "log_blocks": true,
+  "log_requests": true,
+  "icap": {
+    "preview_size": 4096,
+    "max_body_bytes": 1048576,
+    "normalize_accept_encoding": true,
+    "trust_client_ip_header": true
+  }
+}

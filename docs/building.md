@@ -30,6 +30,28 @@ slow to build on small machines.
 
 Docker: `docker build -t webfilter .`
 
+## Develop in Docker
+
+`docker/dev.sh` runs any command in a development container
+(`docker/dev.Dockerfile`: the Rust toolchain with rustfmt and clippy, and
+a Python venv with torch (CPU), transformers, onnx, onnxruntime and datasets
+for the model tools). Nothing has to be installed on the host apart from
+Docker. The repository is mounted at `/src`. The cargo registry and
+`target/` live in named volumes (`webfilter-cargo-registry`,
+`webfilter-target`), so builds stay incremental and do not mix with a host
+`target/`.
+
+```bash
+docker/dev.sh cargo build -p webfilter
+docker/dev.sh cargo test --workspace
+docker/dev.sh cargo clippy --workspace --all-targets -- -D warnings
+docker/dev.sh python -I tools/hf_text_to_onnx.py REPO eval-data/models/NAME
+```
+
+The image is built on first use. Set `DEV_REBUILD=1` to rebuild it. To
+take a binary out of the target volume:
+`docker/dev.sh cp target/debug/webfilter some/dir/`.
+
 ## Layout
 
 - `crates/core` (`webfilter-core`): the engine (proxy, filters, capture,
@@ -50,6 +72,10 @@ builds for every target, and a Docker build.
 
 `scripts/smoke.sh target/debug/webfilter` drives real traffic through a
 running binary. It needs internet access.
+
+`tests/squid/run.sh` runs the ICAP service behind a real Squid, in Docker,
+for every example configuration (see [ICAP with Squid](icap-squid.html#testing)).
+CI runs it too.
 
 ## Making a release
 
