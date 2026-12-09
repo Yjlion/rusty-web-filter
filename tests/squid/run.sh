@@ -87,7 +87,7 @@ for run in "${runs[@]}"; do
   if ! dx squid curl -sf -o /dev/null http://127.0.0.1:8000/health; then
     echo "webfilter is not answering; its container is $(docker inspect -f '{{.State.Status}} (exit {{.State.ExitCode}})' $P-webfilter 2>&1). Its log:"
     docker logs $P-webfilter 2>&1 | tail -40
-    docker logs $P-webfilter > "$here/.out/$run.webfilter.log" 2>&1
+    docker logs $P-webfilter > "$here/.out/${run//:/_}.webfilter.log" 2>&1
     results+=("FAIL $run webfilter did not start")
     failed=1
     continue
@@ -112,9 +112,9 @@ for run in "${runs[@]}"; do
   if [[ -z $wf_err ]]; then out+=$'\n'"PASS $run webfilter-log no ICAP errors"
   else out+=$'\n'"FAIL $run webfilter-log ${wf_err:0:300}"; rc=1; fi
   echo "$out" | tail -3
-  docker logs $P-webfilter > "$here/.out/$run.webfilter.log" 2>&1
-  dx squid cat /var/log/squid/icap.log > "$here/.out/$run.icap.log" 2>/dev/null
-  dx squid cat /var/log/squid/cache.log > "$here/.out/$run.cache.log" 2>/dev/null
+  docker logs $P-webfilter > "$here/.out/${run//:/_}.webfilter.log" 2>&1
+  dx squid cat /var/log/squid/icap.log > "$here/.out/${run//:/_}.icap.log" 2>/dev/null
+  dx squid cat /var/log/squid/cache.log > "$here/.out/${run//:/_}.cache.log" 2>/dev/null
   results+=("$out")
   (( rc != 0 )) && failed=1
 done
