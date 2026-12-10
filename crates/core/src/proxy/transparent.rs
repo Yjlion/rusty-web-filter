@@ -1,11 +1,19 @@
-//! Transparent (REDIRECT) listener for gateway mode: recover the pre-NAT
-//! destination with SO_ORIGINAL_DST, peek the hostname without consuming it,
-//! and join the ordinary tunnel path. The client already believes it has an
-//! end-to-end connection, so nothing is ever written back as a "ready" signal.
+//! Transparent listeners for captured connections: recover the destination
+//! the client dialled, peek the hostname without consuming it, and join the
+//! ordinary tunnel path. The client already believes it has an end-to-end
+//! connection, so nothing is ever written back as a "ready" signal.
+//!
+//! How the destination is recovered depends on how the flow was captured:
+//! REDIRECT (nftables, NFQUEUE steering) keeps it in conntrack
+//! (`SO_ORIGINAL_DST`); TPROXY and `bpf_sk_assign` deliver to a transparent
+//! socket whose local address is the destination; the eBPF connect hook
+//! records it in a map, looked up by the client's address.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::fd::AsRawFd;
 use std::sync::Arc;
+
+use parking_lot::RwLock;
 
 use tokio::net::TcpStream;
 
@@ -35,16 +43,74 @@ pub fn original_dst(s: &TcpStream) -> std::io::Result<SocketAddr> {
     }
 }
 
-pub async fn serve(engine: Arc<Engine>, stream: TcpStream, conn: ConnInfo) {
-    let dst = match original_dst(&stream) {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OrigDstSource {
+    /// `SO_ORIGINAL_DST` (REDIRECT).
+    Conntrack,
+    /// The socket's local address (TPROXY, `bpf_sk_assign`).
+    LocalAddr,
+    /// The lookup registered with [`set_peer_lookup`] (eBPF connect hook).
+    PeerLookup,
+}
+
+impl OrigDstSource {
+    pub fn for_mode(mode: &str) -> Option<OrigDstSource> {
+        match mode {
+            "transparent" => Some(OrigDstSource::Conntrack),
+            "tproxy" => Some(OrigDstSource::LocalAddr),
+            "bpfredir" => Some(OrigDstSource::PeerLookup),
+            _ => None,
+        }
+    }
+}
+
+type PeerLookup = Arc<dyn Fn(SocketAddr) -> Option<SocketAddr> + Send + Sync>;
+static PEER_LOOKUP: RwLock<Option<PeerLookup>> = RwLock::new(None);
+
+/// Install (or clear) the client-address → destination lookup used by
+/// [`OrigDstSource::PeerLookup`] listeners.
+pub fn set_peer_lookup(f: Option<PeerLookup>) {
+    *PEER_LOOKUP.write() = f;
+}
+
+/// IPv4 peers of a dual-stack socket appear v4-mapped.
+pub fn unmap(a: SocketAddr) -> SocketAddr {
+    match a.ip() {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map(|v4| SocketAddr::new(IpAddr::V4(v4), a.port())).unwrap_or(a),
+        _ => a,
+    }
+}
+
+fn resolve(stream: &TcpStream, how: OrigDstSource) -> std::io::Result<SocketAddr> {
+    let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, "no recorded destination");
+    match how {
+        OrigDstSource::Conntrack => original_dst(stream),
+        OrigDstSource::LocalAddr => stream.local_addr().map(unmap),
+        OrigDstSource::PeerLookup => {
+            let peer = unmap(stream.peer_addr()?);
+            let f = PEER_LOOKUP.read().clone().ok_or_else(missing)?;
+            f(peer).ok_or_else(missing)
+        }
+    }
+}
+
+/// `listen_port` is the listener's own bound port.
+pub async fn serve(engine: Arc<Engine>, stream: TcpStream, conn: ConnInfo, how: OrigDstSource, listen_port: u16) {
+    let dst = match resolve(&stream, how) {
         Ok(d) => d,
         Err(e) => return tracing::debug!("transparent: no original destination: {e}"),
     };
     // A connection straight to the listener (not redirected) would loop.
     let local =
         conn.local.map(|l| SocketAddr::new(crate::state::parse_client_ip(&l.ip().to_string()).unwrap_or(l.ip()), l.port()));
-    if Some(dst) == local {
-        return;
+    // A transparent socket's local address is the client's destination, so
+    // only a destination on the listener's own port is a direct hit.
+    let direct = match how {
+        OrigDstSource::LocalAddr => dst.port() == listen_port,
+        _ => Some(dst) == local,
+    };
+    if direct {
+        return tracing::debug!("transparent: dropped a direct connection to the listener from {}", conn.client_ip);
     }
     serve_redirected(engine, stream, conn, dst).await
 }

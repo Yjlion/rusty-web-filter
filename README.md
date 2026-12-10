@@ -21,8 +21,11 @@ embedded classifiers, SQLite logs and a browser management UI.
   classifier with a multilingual profanity censor, and an NSFW image
   classifier (MobileNetV2) that also rewrites inline `data:` images.
 - Capture: built-in TUN capture of the host's own traffic (no external
-  tun2socks), and a Linux gateway mode (nftables REDIRECT) for LAN clients,
-  both IPv4 and IPv6.
+  tun2socks); on Linux, host capture without a TUN device and a gateway mode
+  for LAN clients, each with policy routing (TPROXY), NFQUEUE per-flow
+  steering or eBPF backends (gateway also nftables REDIRECT), including
+  upstream-router policy routing; IPv4 and IPv6. Tested against a real
+  kernel in QEMU.
 - Management UI: policy editor, logs/analytics, PAC/WPAD, tools (page
   scanner, DoH lookup, policy simulator, neighbor scan), CA import/export,
   backup/restore, `/metrics` and `/health`.
@@ -60,6 +63,7 @@ webfilter categories list | update [name...] | delete name...
 webfilter adblock    list | update [name...] | delete name...
 webfilter oui        list | update           | delete
 webfilter tun status | cleanup        (alias: tun2socks)
+webfilter host-capture status | cleanup
 webfilter gateway status | cleanup
 webfilter config validate
 webfilter service install|uninstall|start|stop|status   (Windows)
@@ -100,15 +104,21 @@ every user shares the proxy's address, so one person's failed sign-ins slow
 down everyone: protect the UI with the reverse proxy's own authentication,
 or connect to it directly.
 
-## TUN capture and gateway mode
+## Transparent capture
 
-Both need root or `CAP_NET_ADMIN`. For systemd, install
+TUN capture, host capture and gateway mode are described, with a
+comparison of the Linux backends, in [docs/capture.md](docs/capture.md);
+how to test them in a VM is in
+[docs/testing-capture.md](docs/testing-capture.md).
+All need root or `CAP_NET_ADMIN` (eBPF also `CAP_BPF` and `CAP_SYS_ADMIN`). For systemd, install
 `packaging/capture.conf` as a drop-in (`packaging/install.sh <binary>
 --capture` does this). TUN capture uses a private routing table (8888) and
 an fwmark (0x5745) on the engine's own sockets, so it never edits the main
 table and cannot loop; `webfilter tun cleanup` removes everything if a
-process was killed. Gateway mode installs one nftables table
-(`inet webfilter`) and restores the two sysctls it changes.
+process was killed, as do `webfilter host-capture cleanup` and
+`webfilter gateway cleanup` for the other modes. The nftables backends each
+install one table (`inet webfilter`, `webfilter_pbr`, `webfilter_nfq`) and
+the sysctls changed are restored on stop.
 
 ## Size and footprint
 

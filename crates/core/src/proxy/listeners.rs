@@ -97,11 +97,12 @@ impl ListenerSet {
     }
 
     async fn bind(self: &Arc<Self>, entry: &str, spec: ListenSpec) -> std::io::Result<()> {
-        let listener = TcpListener::bind(spec.bind_addr()).await?;
+        let listener = if spec.mode == "tproxy" { bind_transparent(&spec)? } else { TcpListener::bind(spec.bind_addr()).await? };
         let addr = listener.local_addr()?;
         tracing::info!("proxy: listening on {addr} ({}{})", spec.mode, if spec.tls { "+tls" } else { "" });
         let engine = self.engine.clone();
-        let s2 = spec.clone();
+        // The bound port (internal listeners ask for port 0).
+        let s2 = ListenSpec { port: addr.port(), ..spec.clone() };
         let task = tokio::spawn(async move {
             loop {
                 // At the cap, stop accepting: new clients wait in the kernel
@@ -128,13 +129,26 @@ impl ListenerSet {
         Ok(())
     }
 
+    /// Port of a bound listener entry.
+    pub fn port_of(&self, entry: &str) -> Option<u16> {
+        self.active.lock().get(entry).map(|a| a.bound.addr.port())
+    }
+
     /// Bind an engine-owned listener that is not part of `proxy_listen`
     /// (and so is left alone by `reconcile`). Returns an error message.
+    /// `entry` is `mode@addr`, optionally followed by `#owner` to keep
+    /// otherwise identical entries apart.
+    /// Modes: `transparent` (REDIRECT, `SO_ORIGINAL_DST`), `tproxy` (TPROXY
+    /// or `bpf_sk_assign`: the local address is the destination) and
+    /// `bpfredir` (cgroup connect hook: looked up in the eBPF map).
     pub async fn reconcile_internal(self: &Arc<Self>, entry: &str) -> Option<String> {
         if self.active.lock().contains_key(entry) {
             return None;
         }
-        let spec = ListenSpec::parse(entry);
+        let spec_text = entry.split('#').next().unwrap_or(entry);
+        let (mode, rest) = spec_text.split_once('@').unwrap_or(("transparent", spec_text));
+        let (host, port) = crate::models::split_host_port(rest);
+        let spec = ListenSpec { mode: mode.to_string(), tls: false, host, port };
         match self.bind(entry, spec).await {
             Ok(()) => {
                 self.internal.lock().insert(entry.to_string());
@@ -168,7 +182,7 @@ fn mode_label(spec: &ListenSpec) -> &'static str {
         ("socks4", true) => "tls+socks4",
         ("icap", false) => "icap",
         ("icap", true) => "icaps",
-        ("transparent", _) => "transparent",
+        ("transparent" | "tproxy" | "bpfredir", _) => "transparent",
         _ => "other",
     }
 }
@@ -199,8 +213,8 @@ async fn dispatch(engine: Arc<Engine>, stream: TcpStream, peer: SocketAddr, spec
         serve_mode(engine, tls, conn, &spec.mode).await
     } else {
         #[cfg(any(target_os = "linux", target_os = "android"))]
-        if spec.mode == "transparent" {
-            return super::transparent::serve(engine, stream, conn).await;
+        if let Some(how) = super::transparent::OrigDstSource::for_mode(&spec.mode) {
+            return super::transparent::serve(engine, stream, conn, how, spec.port).await;
         }
         serve_mode(engine, stream, conn, &spec.mode).await
     }
@@ -216,5 +230,49 @@ where
         "socks4" => super::socks::serve_socks4(engine, io, conn).await,
         "icap" => super::icap::serve(engine, io, conn).await,
         _ => {}
+    }
+}
+
+/// A dual-stack listener with `IP_TRANSPARENT`, which TPROXY and
+/// `bpf_sk_assign` need to hand it connections for foreign addresses.
+fn bind_transparent(spec: &ListenSpec) -> std::io::Result<TcpListener> {
+    #[cfg(target_os = "linux")]
+    {
+        use socket2::{Domain, Socket, Type};
+        let addr: SocketAddr = spec
+            .bind_addr()
+            .parse()
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "transparent listener needs an IP address"))?;
+        let sock = Socket::new(if addr.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 }, Type::STREAM, None)?;
+        if addr.is_ipv6() {
+            let _ = sock.set_only_v6(false);
+        }
+        sock.set_reuse_address(true)?;
+        // IPV6_TRANSPARENT and IP_TRANSPARENT set the same socket flag.
+        let (level, opt) =
+            if addr.is_ipv6() { (libc::SOL_IPV6, libc::IPV6_TRANSPARENT) } else { (libc::SOL_IP, libc::IP_TRANSPARENT) };
+        let one: libc::c_int = 1;
+        let rc = unsafe {
+            use std::os::fd::AsRawFd;
+            libc::setsockopt(
+                sock.as_raw_fd(),
+                level,
+                opt,
+                &one as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        if rc != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        sock.set_nonblocking(true)?;
+        sock.bind(&addr.into())?;
+        sock.listen(1024)?;
+        TcpListener::from_std(sock.into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = spec;
+        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "transparent sockets are Linux-only"))
     }
 }

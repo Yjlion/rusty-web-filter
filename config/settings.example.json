@@ -57,7 +57,33 @@
     "drop_quic": true,
     "ip_forward": true,
     "masquerade": false,
-    "wan_interface": ""
+    "wan_interface": "",
+    "backend": "nftables",
+    "accept_routed": false,
+    "nfqueue": {
+      "queue_num": 5745,
+      "fail_open": true,
+      "learn_dns": true
+    }
+  },
+  "host_capture": {
+    "enabled": false,
+    "backend": "pbr",
+    "intercept_ports": [
+      80,
+      443
+    ],
+    "bypass_cidrs": [
+      "127.0.0.0/8",
+      "::1/128"
+    ],
+    "exempt_uids": [],
+    "drop_quic": true,
+    "nfqueue": {
+      "queue_num": 5746,
+      "fail_open": true,
+      "learn_dns": true
+    }
   },
   "icap": {
     "preview_size": 4096,

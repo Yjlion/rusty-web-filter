@@ -2,6 +2,8 @@
 //! with ambient CAP_NET_ADMIN, so euid alone is the wrong test).
 
 const CAP_NET_ADMIN: u32 = 12;
+const CAP_SYS_ADMIN: u32 = 21;
+const CAP_BPF: u32 = 39;
 
 /// Pure: decide from euid and the CapEff hex mask.
 pub fn describe(euid: u32, cap_eff_hex: Option<&str>) -> (bool, String) {
@@ -12,6 +14,37 @@ pub fn describe(euid: u32, cap_eff_hex: Option<&str>) -> (bool, String) {
         Some(m) if m & (1 << CAP_NET_ADMIN) != 0 => (true, "CAP_NET_ADMIN".into()),
         Some(_) => (false, "not root and CAP_NET_ADMIN is not in the effective set".into()),
         None => (false, "not root (capabilities unknown)".into()),
+    }
+}
+
+/// Pure: eBPF capture loads programs (CAP_BPF, or CAP_SYS_ADMIN before Linux
+/// 5.8) and attaches them to cgroups and interfaces (CAP_NET_ADMIN).
+pub fn describe_bpf(euid: u32, cap_eff_hex: Option<&str>) -> (bool, String) {
+    if euid == 0 {
+        return (true, "root".into());
+    }
+    let Some(m) = cap_eff_hex.and_then(|h| u64::from_str_radix(h.trim(), 16).ok()) else {
+        return (false, "not root (capabilities unknown)".into());
+    };
+    let has = |c: u32| m & (1 << c) != 0;
+    match (has(CAP_NET_ADMIN), has(CAP_BPF) || has(CAP_SYS_ADMIN)) {
+        (true, true) => (true, "CAP_NET_ADMIN + CAP_BPF".into()),
+        (false, _) => (false, "not root and CAP_NET_ADMIN is not in the effective set".into()),
+        (true, false) => (false, "CAP_BPF (or CAP_SYS_ADMIN) is not in the effective set".into()),
+    }
+}
+
+pub fn has_bpf() -> (bool, String) {
+    #[cfg(target_os = "linux")]
+    {
+        let euid = unsafe { libc::geteuid() };
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let capeff = status.lines().find_map(|l| l.strip_prefix("CapEff:")).map(|s| s.trim().to_string());
+        describe_bpf(euid, capeff.as_deref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        (false, "eBPF capture is Linux-only".into())
     }
 }
 
@@ -41,5 +74,8 @@ mod tests {
         assert!(super::describe(0, None).0);
         assert!(super::describe(1000, Some("0000000000001000")).0);
         assert!(!super::describe(1000, Some("0000000000000000")).0);
+        assert!(super::describe_bpf(1000, Some("0000008000001000")).0);
+        assert!(!super::describe_bpf(1000, Some("0000000000001000")).0);
+        assert!(!super::describe_bpf(1000, Some("0000008000000000")).0);
     }
 }

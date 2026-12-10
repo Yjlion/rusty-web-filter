@@ -108,6 +108,14 @@ pub fn tun_status_value(s: &MgmtServer) -> Value {
     s.tun_status.read().as_ref().map(|f| f()).unwrap_or_else(|| default_capture_status(s.rt.settings().tun2socks.enabled))
 }
 
+pub fn host_capture_status_value(s: &MgmtServer) -> Value {
+    s.host_capture_status
+        .read()
+        .as_ref()
+        .map(|f| f())
+        .unwrap_or_else(|| default_capture_status(s.rt.settings().host_capture.enabled))
+}
+
 pub fn gateway_status_value(s: &MgmtServer) -> Value {
     s.gateway_status.read().as_ref().map(|f| f()).unwrap_or_else(|| default_capture_status(s.rt.settings().gateway.enabled))
 }
@@ -122,7 +130,8 @@ pub async fn status(State(s): S) -> Response {
         StatusCode::OK,
         json!({"proxy_running": port_open(port).await, "proxy_port": port, "proxy_listen": c.proxy_listen, "mgmt_port": c.mgmt_port,
                "policy_count": s.rt.policies().len(), "warnings": status_warnings(&s),
-               "recent_blocks": blocks, "recent_requests": requests, "tun2socks": tun_status_value(&s), "gateway": gateway_status_value(&s)}),
+               "recent_blocks": blocks, "recent_requests": requests, "tun2socks": tun_status_value(&s), "gateway": gateway_status_value(&s),
+               "host_capture": host_capture_status_value(&s)}),
     )
 }
 
@@ -194,6 +203,10 @@ pub async fn tun_status(State(s): S) -> Response {
 
 pub async fn gateway_status(State(s): S) -> Response {
     json_response(StatusCode::OK, gateway_status_value(&s))
+}
+
+pub async fn host_capture_status(State(s): S) -> Response {
+    json_response(StatusCode::OK, host_capture_status_value(&s))
 }
 
 /// TUN capture is built in: there is nothing to download any more.

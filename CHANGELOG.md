@@ -7,6 +7,38 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+- Linux host capture (`host_capture`): this machine's own web traffic
+  into the filter without a TUN device, with a `pbr` (nft TPROXY + policy
+  routing), `nfqueue` or `ebpf` (cgroup connect hook) backend.
+- Gateway backends (`gateway.backend`): `pbr` (TPROXY, no NAT), `nfqueue`
+  and `ebpf` (TC classifier with `bpf_sk_assign`) besides `nftables`.
+- NFQUEUE steering: the filter decides each new flow at its first packet.
+  Names learned from DNS answers let MITM-excluded sites bypass the proxy
+  in the kernel and blocked sites be reset at SYN; everything else is
+  steered into the proxy. Counters in the status.
+- eBPF backends, built with `--features ebpf` (aya, CO-RE objects with
+  BTF); the Linux release binaries include them.
+- Upstream-router policy routing: `gateway.accept_routed` and example
+  router configurations in `docs/examples/pbr/`.
+- `webfilter host-capture status|cleanup`, `/api/host-capture/status`,
+  and a "Linux capture backends" card in Settings. `gateway status` also
+  shows the backend and the ruleset it would install.
+- `tests/qemu/run.sh`: every capture mode tested against a real kernel in a
+  QEMU VM (also run in CI); `docs/testing-capture.md` compares the ways to
+  test transparent filtering.
+- `tests/squid/run.sh`: every Squid example, ICAP over TLS and Squid
+  without preview, tested in Docker against a real Squid 6 with all HTTP
+  methods, large bodies and HTTPS bumping; also run in CI.
+- `docker/dev.sh`: a development container (Rust toolchain and the Python
+  model tools) for building and testing without installing anything else.
+
+### Changed
+- `packaging/capture.conf` also grants `CAP_BPF` and `CAP_SYS_ADMIN` (for
+  eBPF) and runs `host-capture cleanup` after the service stops.
+- Docs: "TUN capture & gateway" is now "Transparent capture", with a
+  comparison of the methods.
+
 ### Fixed
 - ICAP: bodies are no longer lost behind Squid. When Squid leaves out
   `Allow: 204` (large or chunked messages), unmodified responses came back
@@ -20,13 +52,6 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 - Squid example `4-transparent-intercept.conf` did not start on Squid 6
   (an ordinary forward port is required). The ssl-bump examples now say how
   to create `/var/lib/squid/ssl_db`.
-
-### Added
-- `tests/squid/run.sh`: every Squid example, ICAP over TLS and Squid
-  without preview, tested in Docker against a real Squid 6 with all HTTP
-  methods, large bodies and HTTPS bumping; also run in CI.
-- `docker/dev.sh`: a development container (Rust toolchain and the Python
-  model tools) for building and testing without installing anything else.
 
 ## [0.1.5] - 2026-12-04
 

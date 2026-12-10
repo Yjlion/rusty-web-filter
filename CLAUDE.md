@@ -20,6 +20,8 @@ docker/dev.sh cargo build -p webfilter            # dev build (deps are optimise
 docker/dev.sh cargo test --workspace              # unit + e2e tests (tests/ spin up real origins)
 docker/dev.sh cargo build --release -p webfilter  # fat LTO: slow, only for shipping
 tests/squid/run.sh                                # ICAP behind real Squid, all example setups
+tests/qemu/run.sh [MODE...]                       # every capture backend in a QEMU VM (KVM)
+docker/dev.sh cargo clippy --workspace --all-targets --features webfilter/ebpf -- -D warnings
 ```
 
 Never use `--release` for tests: the release profile is fat-LTO and takes
@@ -52,6 +54,16 @@ in the same change; that section becomes the release notes.
   settings changes) and `policy_match.rs`.
 - `core::capture`: TUN (tun-rs + ipstack), Linux routing (table 8888,
   fwmark 0x5745), gateway (nftables `inet webfilter`), privilege check.
+  `CaptureManager` (`mod.rs`) runs TUN, host capture and the gateway, each
+  with a backend: `pbr.rs` (TPROXY, mark 0x5749, `ip rule` pref 9050 →
+  table 8889), `nfqueue.rs` (per-flow steer/pass/reject marks
+  0x5746-0x5748, DNS learning), `ebpf/` (aya loader for `crates/ebpf`),
+  `nft.rs` (shared ruleset builder). `crates/ebpf` is the BPF program
+  crate (no_std, `bpfel-unknown-none`), `crates/ebpf-common` the shared
+  map types.
+- `tests/qemu`: `run.sh` boots a Debian VM; `guest/guest.sh` builds the
+  netns topology and checks every capture mode (also runnable on any
+  disposable Linux host).
 - `core::mgmtapi`: axum router; mutating routes go through the
   `require_unlocked` layer (MDM lock in `config/managed.json`).
 
@@ -70,3 +82,11 @@ in the same change; that section becomes the release notes.
 - Capture teardown has one path (`routes::teardown`, `gateway::cleanup`);
   `Instance::shutdown` must be awaited or rules/devices leak.
 - `ui/` is embedded verbatim; keep it CDN-free.
+- The `ebpf` feature needs nightly + `rust-src` and `bpf-linker` (in the dev
+  container); `crates/core/build.rs` builds `crates/ebpf` with `aya-build`.
+  Without the feature the eBPF backends report "not compiled in".
+  `crates/ebpf` is not a default member: check it with `--workspace`.
+- Capture changes need `tests/qemu/run.sh`: unit tests only pin rulesets.
+  Transparent listeners are internal `mode@[::]:0#owner` entries
+  (`transparent`/`tproxy`/`bpfredir`), each with its original-destination
+  source (`proxy/transparent.rs::OrigDstSource`).

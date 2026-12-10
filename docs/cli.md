@@ -30,7 +30,8 @@ directory.
 | `webfilter oui update [--url <url>]` | Download Wireshark's MAC-vendor table as the override |
 | `webfilter oui delete` | Remove the override (use the built-in table) |
 | `webfilter tun status` / `webfilter tun cleanup` | TUN capture status, and cleanup after a crash. `tun2socks` is an alias |
-| `webfilter gateway status` / `webfilter gateway cleanup` | The same for gateway mode |
+| `webfilter host-capture status` / `webfilter host-capture cleanup` | The same for host capture (Linux) |
+| `webfilter gateway status` / `webfilter gateway cleanup` | The same for gateway mode. `status` also shows the backend, whether eBPF is available, and the nftables ruleset that would be installed |
 | `webfilter config validate` | Check `settings.json` and every policy file |
 | `webfilter service install\|uninstall\|start\|stop\|status` | Windows service. `install` records the `--settings` path |
 | `webfilter version` | Print the version |

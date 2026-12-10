@@ -30,10 +30,37 @@ slow to build on small machines.
 
 Docker: `docker build -t webfilter .`
 
+### eBPF
+
+The `ebpf` capture backends ([Transparent capture](capture.html#ebpf)) are
+behind the `ebpf` cargo feature, which is off by default: without it the
+backends report "not compiled in" and no BPF toolchain is needed.
+
+```bash
+cargo build -p webfilter --features ebpf
+```
+
+The feature makes `crates/core/build.rs` compile `crates/ebpf` (Rust,
+`aya-ebpf`, target `bpfel-unknown-none`) with `aya-build` and embed the
+object in the binary. It needs:
+
+- a nightly toolchain with `rust-src` (`rustup toolchain install nightly --component rust-src`);
+- [`bpf-linker`](https://github.com/aya-rs/bpf-linker) on `PATH`
+  (`cargo install bpf-linker`, or a release binary).
+
+The object is linked with `--btf`, so it carries BTF and CO-RE records and
+loads on any kernel with BTF (`/sys/kernel/btf/vmlinux`), without a
+per-kernel build. The programs use only stable UAPI contexts
+(`bpf_sock_addr`, `bpf_sock_ops`, `__sk_buff`). `crates/ebpf` is not a
+default workspace member, so `cargo build --workspace` does not try to
+build it for the host. The development container has everything installed.
+The Linux release binaries are built with the feature.
+
 ## Develop in Docker
 
 `docker/dev.sh` runs any command in a development container
-(`docker/dev.Dockerfile`: the Rust toolchain with rustfmt and clippy, and
+(`docker/dev.Dockerfile`: the Rust toolchain with rustfmt and clippy,
+nightly with `rust-src` and `bpf-linker` for the `ebpf` feature, `bpftool`, and
 a Python venv with torch (CPU), transformers, onnx, onnxruntime and datasets
 for the model tools). Nothing has to be installed on the host apart from
 Docker. The repository is mounted at `/src`. The cargo registry and
@@ -75,6 +102,10 @@ running binary. It needs internet access.
 
 `tests/squid/run.sh` runs the ICAP service behind a real Squid, in Docker,
 for every example configuration (see [ICAP with Squid](icap-squid.html#testing)).
+CI runs it too.
+
+`tests/qemu/run.sh` tests every transparent capture backend against a real
+kernel in a QEMU VM (see [Testing transparent capture](testing-capture.html)).
 CI runs it too.
 
 ## Making a release
