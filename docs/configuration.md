@@ -10,8 +10,7 @@ nav_order: 3
 {:toc}
 
 Global settings live in `config/settings.json`. Choose a different file
-with `--settings` or `$WEBFILTER_SETTINGS`. The schema is identical to
-gowebfilter's. Everything can also be edited in the UI under **Settings**,
+with `--settings` or `$WEBFILTER_SETTINGS`. Everything can also be edited in the UI under **Settings**,
 or through `PUT /api/settings`.
 
 ![Settings page]({{ '/screenshots/settings.png' | relative_url }})
@@ -19,7 +18,7 @@ or through `PUT /api/settings`.
 ## What applies live
 
 Nearly every change applies immediately. Listeners are rebound, the
-management server restarts on its new address, and TUN/gateway capture is
+management server restarts on its new address, and TUN/host/gateway capture is
 torn down and re-applied. Only three fields need a process restart:
 
 | Field | Why |
@@ -94,9 +93,9 @@ The TLS variants present a certificate signed by the filter's own CA.
 
 Which lists each client uses is set per policy.
 
-### Capture: `tun2socks` and `gateway`
+### Capture: `tun2socks`, `host_capture` and `gateway`
 
-See [TUN capture and gateway mode](capture.html).
+See [Transparent capture](capture.html).
 
 ### ICAP: `icap`
 

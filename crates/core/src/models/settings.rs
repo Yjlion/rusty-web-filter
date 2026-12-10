@@ -119,9 +119,145 @@ impl<'de> Deserialize<'de> for TunConfig {
 
 // ---------------------------------------------------------------- Gateway
 
-/// Turns this Linux host into a filtering router for LAN clients (nftables
-/// REDIRECT into a transparent listener; source addresses survive, so
-/// per-client policies still apply).
+/// Linux capture backends (`gateway.backend`, `host_capture.backend`).
+pub const BACKEND_NFTABLES: &str = "nftables";
+pub const BACKEND_PBR: &str = "pbr";
+pub const BACKEND_NFQUEUE: &str = "nfqueue";
+pub const BACKEND_EBPF: &str = "ebpf";
+pub const GATEWAY_BACKENDS: &[&str] = &[BACKEND_NFTABLES, BACKEND_PBR, BACKEND_NFQUEUE, BACKEND_EBPF];
+pub const HOST_BACKENDS: &[&str] = &[BACKEND_PBR, BACKEND_NFQUEUE, BACKEND_EBPF];
+
+fn backend_or(v: &str, def: &str) -> String {
+    let v = v.trim().to_ascii_lowercase();
+    if v.is_empty() { def.to_string() } else { v }
+}
+
+/// NFQUEUE steering: the filter decides per new flow whether it enters the
+/// proxy, bypasses it in the kernel, or is reset.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NfqueueConfig {
+    /// Netfilter queue number (0-65535).
+    pub queue_num: u16,
+    /// Accept packets (unsteered) when the filter is not reading the queue.
+    pub fail_open: bool,
+    /// Learn address-to-name mappings from DNS answers, so flows to names
+    /// that are spliced or blocked by host can be decided at the SYN.
+    pub learn_dns: bool,
+}
+
+impl Default for NfqueueConfig {
+    fn default() -> Self {
+        NfqueueConfig { queue_num: 5745, fail_open: true, learn_dns: true }
+    }
+}
+
+fn de_nfqueue<'de, D: Deserializer<'de>>(d: D) -> Result<NfqueueConfig, D::Error> {
+    Ok(Option::<NfqueueConfig>::deserialize(d)?.unwrap_or_default())
+}
+
+/// Host capture defaults to the next queue, so it can run beside a gateway.
+fn host_nfqueue_default() -> NfqueueConfig {
+    NfqueueConfig { queue_num: 5746, ..Default::default() }
+}
+
+fn de_host_nfqueue<'de, D: Deserializer<'de>>(d: D) -> Result<NfqueueConfig, D::Error> {
+    Ok(Option::<NfqueueConfig>::deserialize(d)?.unwrap_or_else(host_nfqueue_default))
+}
+
+// ---------------------------------------------------------------- Host capture
+
+/// Transparent capture of this host's own TCP without a TUN device: TPROXY
+/// with policy routing (`pbr`), NFQUEUE steering (`nfqueue`) or a cgroup
+/// connect hook (`ebpf`). Linux only.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HostCaptureConfig {
+    pub enabled: bool,
+    pub backend: String,
+    pub intercept_ports: Vec<u16>,
+    /// *Destinations* never intercepted.
+    pub bypass_cidrs: Vec<String>,
+    /// Processes running as these user ids are never intercepted.
+    pub exempt_uids: Vec<u32>,
+    /// Drop outgoing UDP/443 + UDP/853 so applications fall back to TCP.
+    pub drop_quic: bool,
+    pub nfqueue: NfqueueConfig,
+}
+
+fn default_host_bypass() -> Vec<String> {
+    ["127.0.0.0/8", "::1/128"].map(String::from).to_vec()
+}
+
+impl Default for HostCaptureConfig {
+    fn default() -> Self {
+        HostCaptureConfig {
+            enabled: false,
+            backend: BACKEND_PBR.into(),
+            intercept_ports: vec![80, 443],
+            bypass_cidrs: default_host_bypass(),
+            exempt_uids: vec![],
+            drop_quic: true,
+            nfqueue: host_nfqueue_default(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HostCaptureConfig {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(default)]
+        struct Raw {
+            #[serde(deserialize_with = "null_default")]
+            enabled: bool,
+            #[serde(deserialize_with = "null_default")]
+            backend: String,
+            #[serde(deserialize_with = "null_default")]
+            intercept_ports: Vec<u16>,
+            bypass_cidrs: Option<Vec<String>>,
+            #[serde(deserialize_with = "null_default")]
+            exempt_uids: Vec<u32>,
+            drop_quic: bool,
+            #[serde(deserialize_with = "de_host_nfqueue")]
+            nfqueue: NfqueueConfig,
+        }
+        impl Default for Raw {
+            fn default() -> Self {
+                let h = HostCaptureConfig::default();
+                Raw {
+                    enabled: h.enabled,
+                    backend: h.backend,
+                    intercept_ports: h.intercept_ports,
+                    bypass_cidrs: None,
+                    exempt_uids: h.exempt_uids,
+                    drop_quic: h.drop_quic,
+                    nfqueue: h.nfqueue,
+                }
+            }
+        }
+        let r = Raw::deserialize(d)?;
+        let mut uids = r.exempt_uids;
+        uids.sort_unstable();
+        uids.dedup();
+        Ok(HostCaptureConfig {
+            enabled: r.enabled,
+            backend: backend_or(&r.backend, BACKEND_PBR),
+            intercept_ports: if r.intercept_ports.is_empty() { vec![80, 443] } else { r.intercept_ports },
+            // An explicit empty list means "bypass nothing"; missing/null
+            // takes the default.
+            bypass_cidrs: r.bypass_cidrs.map(|l| clean_list(&l)).unwrap_or_else(default_host_bypass),
+            exempt_uids: uids,
+            drop_quic: r.drop_quic,
+            nfqueue: r.nfqueue,
+        })
+    }
+}
+
+// ---------------------------------------------------------------- Gateway
+
+/// Turns this Linux host into a filtering router for LAN clients. The
+/// backend decides how flows reach the transparent listener: nftables
+/// REDIRECT (default), TPROXY with policy routing, NFQUEUE steering or a TC
+/// eBPF program. Source addresses survive, so per-client policies apply.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GatewayConfig {
     pub enabled: bool,
@@ -138,6 +274,13 @@ pub struct GatewayConfig {
     pub ip_forward: bool,
     pub masquerade: bool,
     pub wan_interface: String,
+    /// `nftables`, `pbr`, `nfqueue` or `ebpf`.
+    pub backend: String,
+    /// Traffic arrives policy-routed by another router (this host is not
+    /// the clients' default gateway): set loose reverse-path filtering on
+    /// `interface` so asymmetric paths are not dropped.
+    pub accept_routed: bool,
+    pub nfqueue: NfqueueConfig,
 }
 
 impl Default for GatewayConfig {
@@ -153,6 +296,9 @@ impl Default for GatewayConfig {
             ip_forward: true,
             masquerade: false,
             wan_interface: String::new(),
+            backend: BACKEND_NFTABLES.into(),
+            accept_routed: false,
+            nfqueue: NfqueueConfig::default(),
         }
     }
 }
@@ -180,6 +326,12 @@ impl<'de> Deserialize<'de> for GatewayConfig {
             masquerade: bool,
             #[serde(deserialize_with = "null_default")]
             wan_interface: String,
+            #[serde(deserialize_with = "null_default")]
+            backend: String,
+            #[serde(deserialize_with = "null_default")]
+            accept_routed: bool,
+            #[serde(deserialize_with = "de_nfqueue")]
+            nfqueue: NfqueueConfig,
         }
         impl Default for Raw {
             fn default() -> Self {
@@ -195,6 +347,9 @@ impl<'de> Deserialize<'de> for GatewayConfig {
                     ip_forward: g.ip_forward,
                     masquerade: g.masquerade,
                     wan_interface: g.wan_interface,
+                    backend: g.backend,
+                    accept_routed: g.accept_routed,
+                    nfqueue: g.nfqueue,
                 }
             }
         }
@@ -210,6 +365,9 @@ impl<'de> Deserialize<'de> for GatewayConfig {
             ip_forward: r.ip_forward,
             masquerade: r.masquerade,
             wan_interface: trim(&r.wan_interface),
+            backend: backend_or(&r.backend, BACKEND_NFTABLES),
+            accept_routed: r.accept_routed,
+            nfqueue: r.nfqueue,
         })
     }
 }
@@ -374,6 +532,8 @@ settings_struct! {
     metrics_token: String = String::new(),
     tun2socks: TunConfig = TunConfig::default(),
     gateway: GatewayConfig = GatewayConfig::default(),
+    /// Transparent capture of this host's traffic without TUN (Linux).
+    host_capture: HostCaptureConfig = HostCaptureConfig::default(),
     icap: IcapConfig = IcapConfig::default(),
     adblock: AdblockSettings = AdblockSettings::default(),
     /// Optional IEEE OUI table override (embedded table otherwise).
@@ -382,7 +542,7 @@ settings_struct! {
     /// Deprecated and ignored; kept so old files round-trip.
     #[serde(skip_serializing_if = "String::is_empty")]
     text_classifier_model_path: String = String::new(),
-    /// Unused: kept for config compatibility with the Go version (`run` never shows a tray).
+    /// Unused: kept so old files round-trip (`run` never shows a tray).
     disable_tray: bool = false,
 }
 
@@ -426,6 +586,7 @@ impl<'de> Deserialize<'de> for GlobalSettings {
             metrics_token: r.metrics_token,
             tun2socks: r.tun2socks,
             gateway: r.gateway,
+            host_capture: r.host_capture,
             icap: r.icap,
             adblock: r.adblock,
             oui_path: r.oui_path,

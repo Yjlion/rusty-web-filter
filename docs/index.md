@@ -36,16 +36,15 @@ blocking, logs and a browser management UI.
   - an NSFW image classifier that blurs or blocks flagged images
 - **Many ways in.** HTTP and HTTPS proxy, SOCKS4/4a, SOCKS5 with UDP, a
   transparent proxy, ICAP for Squid, built-in TUN capture of the host's own
-  traffic, and a Linux gateway mode for a whole LAN.
+  traffic, and on Linux host capture and a gateway mode for a whole LAN
+  (policy routing, NFQUEUE or eBPF).
 - **Management UI.** Includes a policy editor, logs and analytics, diagnostic
   tools, PAC/WPAD, CA import and export, and backup and restore. Also exposes
   `/metrics` and `/health`.
 - **Runs anywhere.** Single static binary for Linux (x86_64, arm64), Windows
   and macOS. Also includes a system tray, a Windows service, systemd units and a Docker image.
 
-It is a drop-in replacement for
-[gowebfilter](https://github.com/Yjlion/gowebfilter). It reads the same
-settings, policies, CA and log database. See
+Coming from gowebfilter? See
 [Migrating from gowebfilter](migrating-from-gowebfilter.html).
 
 ## Quick start

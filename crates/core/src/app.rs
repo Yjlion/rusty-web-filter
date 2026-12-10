@@ -96,9 +96,10 @@ impl Instance {
             warn_if_exposed(&rt.settings());
             let mgmt = crate::mgmtapi::MgmtServer::new(rt.clone());
             if let Some(c) = &inst.capture {
-                let (c1, c2) = (c.clone(), c.clone());
+                let (c1, c2, c3) = (c.clone(), c.clone(), c.clone());
                 *mgmt.tun_status.write() = Some(Arc::new(move || c1.tun_status()));
                 *mgmt.gateway_status.write() = Some(Arc::new(move || c2.gateway_status()));
+                *mgmt.host_capture_status.write() = Some(Arc::new(move || c3.host_status()));
             }
             inst.tasks.push(tokio::spawn(run_mgmt(mgmt.clone(), first)));
             inst.mgmt = Some(mgmt);

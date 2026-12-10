@@ -74,13 +74,13 @@ through without decryption.
 - **Manually:** set the HTTP and HTTPS proxy to `<filter-ip>:8080`.
 - **PAC/WPAD:** use `http://<filter-ip>:8000/proxy.pac`, or serve `wpad.dat`
   through DHCP/DNS.
-- **No client configuration:** use [TUN capture or gateway mode](capture.html).
+- **No client configuration:** use [transparent capture](capture.html) (TUN, host capture or gateway mode).
 
 ## Linux service (systemd)
 
 ```bash
 sudo packaging/install.sh ./webfilter            # proxy + UI as a service
-sudo packaging/install.sh ./webfilter --capture  # also grant CAP_NET_ADMIN for TUN/gateway
+sudo packaging/install.sh ./webfilter --capture  # also grant capture capabilities (CAP_NET_ADMIN, CAP_BPF, ...)
 ```
 
 This installs to `/opt/webfilter`, creates a `webfilter` system user, and

@@ -1,0 +1,25 @@
+name: eBPF toolchain
+description: >
+  Nightly with rust-src and bpf-linker, for builds with the `ebpf` feature
+  (crates/core/build.rs compiles crates/ebpf for bpfel-unknown-none).
+inputs:
+  bpf-linker-version:
+    default: v0.13.0
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: rustup toolchain install nightly --profile minimal --component rust-src
+    - shell: bash
+      env:
+        VERSION: ${{ inputs.bpf-linker-version }}
+      run: |
+        arch=$(uname -m)
+        url="https://github.com/aya-rs/bpf-linker/releases/download/$VERSION/bpf-linker-$arch-unknown-linux-musl.tar.zst"
+        mkdir -p "$HOME/.local/bin"
+        if curl -fsSL "$url" | tar --zstd -x -C "$HOME/.local/bin"; then
+          echo "$HOME/.local/bin" >>"$GITHUB_PATH"
+        else
+          echo "no prebuilt bpf-linker for $arch, building it"
+          cargo install --locked bpf-linker --version "${VERSION#v}"
+        fi

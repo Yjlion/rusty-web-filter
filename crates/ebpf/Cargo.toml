@@ -1,0 +1,16 @@
+[package]
+name = "webfilter-ebpf"
+description = "eBPF capture programs (built for bpfel-unknown-none by webfilter-core's build.rs)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Only the BPF build has code: on the host the crate is an empty binary.
+[target.'cfg(target_arch = "bpf")'.dependencies]
+aya-ebpf = "0.3.0"
+webfilter-ebpf-common = { path = "../ebpf-common" }
+
+[[bin]]
+name = "webfilter-ebpf"
+path = "src/main.rs"

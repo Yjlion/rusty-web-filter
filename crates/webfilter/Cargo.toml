@@ -8,6 +8,10 @@ license.workspace = true
 name = "webfilter"
 path = "src/main.rs"
 
+[features]
+# eBPF capture backends (Linux; needs nightly + bpf-linker to build).
+ebpf = ["webfilter-core/ebpf"]
+
 [dependencies]
 anyhow = "1.0.105"
 bytes = "1.12.2"

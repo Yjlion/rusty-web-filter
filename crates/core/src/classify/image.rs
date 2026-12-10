@@ -256,7 +256,7 @@ mod tests {
         let scene = score_detailed(&std::fs::read(format!("{td}scene.jpg")).unwrap()).unwrap();
         // The nude photo scores higher (about 0.11 vs 0.07). Without the skin
         // prefilter the landscape is no longer forced to 0, so the gap is
-        // smaller than in the Go version (0.145 vs 0.000).
+        // smaller than with it (0.145 vs 0.000).
         assert!(nude.nsfw() > 0.05 && nude.nsfw() > scene.nsfw() * 1.3, "{nude:?} vs {scene:?}");
         assert!(score(b"not an image").is_none());
     }

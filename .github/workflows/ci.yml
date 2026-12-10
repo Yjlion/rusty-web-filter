@@ -27,6 +27,22 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
 
+  ebpf:
+    # The `ebpf` feature: nightly + bpf-linker build the BPF object, which is
+    # embedded in the binary.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: ./.github/actions/bpf-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ebpf
+      - run: cargo clippy --workspace --all-targets --features webfilter/ebpf -- -D warnings
+      - run: cargo test -p webfilter-core --features ebpf capture
+
   build:
     needs: test
     strategy:
@@ -48,7 +64,9 @@ jobs:
           key: ${{ matrix.target }}
       - if: contains(matrix.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked -p webfilter --target ${{ matrix.target }}
+      - if: contains(matrix.target, 'linux')
+        uses: ./.github/actions/bpf-toolchain
+      - run: cargo build --release --locked -p webfilter --target ${{ matrix.target }} ${{ contains(matrix.target, 'linux') && '--features ebpf' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: webfilter-${{ matrix.target }}
@@ -76,6 +94,41 @@ jobs:
         with:
           name: squid-icap-logs
           path: tests/squid/.out/
+          include-hidden-files: true
+
+  qemu-capture:
+    # Every transparent capture backend against a real kernel, in a QEMU VM
+    # (tests/qemu/run.sh). GitHub's Linux runners expose /dev/kvm.
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
+      - uses: ./.github/actions/bpf-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: qemu
+      - name: KVM for the runner user
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: actions/cache@v4
+        with:
+          path: tests/qemu/.cache/debian-13-generic-amd64.qcow2
+          key: qemu-image-${{ hashFiles('tests/qemu/run.sh') }}
+      # Static: the runner's glibc is newer than the Debian 13 guest's.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked -p webfilter --features ebpf --target x86_64-unknown-linux-musl
+      - run: tests/qemu/run.sh
+        env:
+          WEBFILTER_BIN: target/x86_64-unknown-linux-musl/debug/webfilter
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qemu-capture-logs
+          path: tests/qemu/.out/
           include-hidden-files: true
 
   docker:

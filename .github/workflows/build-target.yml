@@ -26,7 +26,10 @@ jobs:
           key: release-${{ inputs.target }}
       - if: contains(inputs.target, 'musl')
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: cargo build --release --locked -p webfilter --target ${{ inputs.target }}
+      # Linux binaries carry the eBPF capture backends.
+      - if: contains(inputs.target, 'linux')
+        uses: ./.github/actions/bpf-toolchain
+      - run: cargo build --release --locked -p webfilter --target ${{ inputs.target }} ${{ contains(inputs.target, 'linux') && '--features ebpf' || '' }}
       - name: Package
         shell: bash
         run: |

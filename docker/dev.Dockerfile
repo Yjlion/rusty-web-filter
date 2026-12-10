@@ -13,6 +13,18 @@ RUN python3 -m venv /opt/venv \
 ENV PATH=/opt/venv/bin:$PATH \
     CARGO_HOME=/usr/local/cargo \
     HF_HOME=/src/eval-data/.hf
+# eBPF (the `ebpf` feature of webfilter-core): nightly with rust-src builds
+# crates/ebpf for bpfel-unknown-none, bpf-linker links it (with BTF for
+# CO-RE), bpftool inspects programs and maps. Kept in its own layer so the
+# Python layer above stays cached.
+ARG BPF_LINKER_VERSION=v0.13.0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends bpftool zstd iproute2 nftables \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup toolchain install nightly --profile minimal --component rust-src \
+ && curl -fsSL "https://github.com/aya-rs/bpf-linker/releases/download/${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
+    | tar --zstd -x -C /usr/local/bin \
+ && bpf-linker --version
 # Named volumes start from these directories: writable for any --user.
 RUN mkdir -p /src/target /usr/local/cargo/registry \
  && chmod 1777 /src/target /usr/local/cargo/registry

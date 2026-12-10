@@ -87,6 +87,7 @@ pub fn validate_settings(s: &GlobalSettings) -> Result<(), SettingsError> {
     }
     crate::capture::validate_tun_config(&s.tun2socks).map_err(SettingsError::Validation)?;
     crate::capture::validate_gateway_config(&s.gateway, s.mgmt_port).map_err(SettingsError::Validation)?;
+    crate::capture::validate_capture(s).map_err(SettingsError::Validation)?;
     validate_mgmt_tls(s)
 }
 

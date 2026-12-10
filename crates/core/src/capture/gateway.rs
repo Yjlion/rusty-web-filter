@@ -8,100 +8,47 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use super::nft::{Ruleset, port_list};
 use crate::models::GatewayConfig;
 
 pub const TABLE: &str = "webfilter";
 
-fn split_families(list: &[String]) -> (Vec<String>, Vec<String>) {
-    list.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).partition(|s| !s.contains(':'))
-}
-
-fn port_list(ports: &[u16]) -> String {
-    let mut p: Vec<u16> = ports.iter().copied().filter(|p| *p > 0).collect();
-    p.sort_unstable();
-    p.dedup();
-    p.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", ")
-}
-
 /// Render the complete ruleset (deletes and recreates the table, so
 /// re-applying replaces instead of stacking). Pure: pinned by tests.
 pub fn build_ruleset(cfg: &GatewayConfig, transparent_port: u16) -> String {
-    let mut b = String::new();
-    let mut w = |s: String| {
-        b.push_str(&s);
-        b.push('\n');
-    };
-    w(format!("table inet {TABLE}"));
-    w(format!("delete table inet {TABLE}"));
-    w(format!("table inet {TABLE} {{"));
-    let sets: [(&str, &[String]); 3] =
-        [("bypass", &cfg.bypass_cidrs), ("exempt", &cfg.exempt_clients), ("clients", &cfg.client_cidrs)];
-    let mut have = std::collections::HashSet::new();
-    for (name, list) in sets {
-        let (v4, v6) = split_families(list);
-        for (fam, ty, elems) in [("4", "ipv4_addr", v4), ("6", "ipv6_addr", v6)] {
-            if elems.is_empty() {
-                continue;
-            }
-            have.insert(format!("{name}{fam}"));
-            w(format!("  set {name}{fam} {{"));
-            w(format!("    type {ty}"));
-            w("    flags interval".into());
-            w(format!("    elements = {{ {} }}", elems.join(", ")));
-            w("  }".into());
-        }
-    }
-    let has = |n: &str| have.contains(n);
-    let skip_rules = |w: &mut dyn FnMut(String), include_clients: bool| {
-        for fam in ["4", "6"] {
-            let ip = if fam == "4" { "ip" } else { "ip6" };
-            if has(&format!("bypass{fam}")) {
-                w(format!("    {ip} daddr @bypass{fam} return"));
-            }
-            if has(&format!("exempt{fam}")) {
-                w(format!("    {ip} saddr @exempt{fam} return"));
-            }
-        }
-        if include_clients && (has("clients4") || has("clients6")) {
-            // Restricted to listed sources: anything else is left alone.
-            if has("clients4") {
-                w("    meta nfproto ipv4 ip saddr != @clients4 return".into());
-            } else {
-                w("    meta nfproto ipv4 return".into());
-            }
-            if has("clients6") {
-                w("    meta nfproto ipv6 ip6 saddr != @clients6 return".into());
-            } else {
-                w("    meta nfproto ipv6 return".into());
-            }
-        }
-    };
-    w("  chain prerouting {".into());
-    w("    type nat hook prerouting priority dstnat; policy accept;".into());
-    w("    iif \"lo\" return".into());
+    let mut r = Ruleset::new(TABLE);
+    r.sets(&[("bypass", &cfg.bypass_cidrs), ("exempt", &cfg.exempt_clients), ("clients", &cfg.client_cidrs)]);
+    r.line("  chain prerouting {");
+    r.line("    type nat hook prerouting priority dstnat; policy accept;");
+    r.line("    iif \"lo\" return");
     if !cfg.interface.is_empty() {
-        w(format!("    iifname != \"{}\" return", cfg.interface));
+        r.line(format!("    iifname != \"{}\" return", cfg.interface));
     }
-    skip_rules(&mut w, true);
-    w(format!("    tcp dport {{ {} }} redirect to :{transparent_port}", port_list(&cfg.intercept_ports)));
-    w("  }".into());
+    r.skip_rules(true);
+    r.line(format!("    tcp dport {{ {} }} redirect to :{transparent_port}", port_list(&cfg.intercept_ports)));
+    r.line("  }");
+    tail_chains(&mut r, cfg);
+    r.finish()
+}
+
+/// Masquerade only (the eBPF backend does everything else in TC).
+pub fn masquerade_ruleset(cfg: &GatewayConfig) -> String {
+    let mut r = Ruleset::new(TABLE);
+    r.masquerade(&cfg.wan_interface);
+    r.finish()
+}
+
+/// QUIC drop and masquerade, shared by every gateway backend that uses
+/// nftables at all.
+pub fn tail_chains(r: &mut Ruleset, cfg: &GatewayConfig) {
     if cfg.drop_quic {
         // Transparent capture is TCP-only: drop HTTP/3 and DoQ so clients
         // fall back to TCP/TLS the filter can inspect.
-        w("  chain forward {".into());
-        w("    type filter hook forward priority filter; policy accept;".into());
-        skip_rules(&mut w, false);
-        w("    udp dport { 443, 853 } drop".into());
-        w("  }".into());
+        r.quic_drop_forward();
     }
     if cfg.masquerade && !cfg.wan_interface.is_empty() {
-        w("  chain postrouting {".into());
-        w("    type nat hook postrouting priority srcnat; policy accept;".into());
-        w(format!("    oifname \"{}\" masquerade", cfg.wan_interface));
-        w("  }".into());
+        r.masquerade(&cfg.wan_interface);
     }
-    w("}".into());
-    b
 }
 
 pub fn nft_path() -> Option<PathBuf> {
@@ -166,6 +113,16 @@ pub fn apply_sysctls(s: &mut SysctlSaver, cfg: &GatewayConfig) -> Result<(), Str
             s.set(&format!("net.ipv4.conf.{iface}.send_redirects"), "0")?;
         }
     }
+    if cfg.accept_routed {
+        // Policy-routed traffic may arrive on an interface the reply would
+        // not leave by: strict reverse-path filtering would drop it. The
+        // effective value is max(all, iface), so set both.
+        for iface in ["all", cfg.interface.as_str()] {
+            if !iface.is_empty() {
+                s.set(&format!("net.ipv4.conf.{iface}.rp_filter"), "2")?;
+            }
+        }
+    }
     Ok(())
 }
 
@@ -190,7 +147,7 @@ pub fn run_nft(stdin: Option<&str>, args: &[&str]) -> Result<(), String> {
 /// Remove the table (best effort; used by shutdown and `gateway cleanup`).
 pub fn cleanup() {
     let _ = run_nft(None, &["delete", "table", "inet", TABLE]);
-    let _ = run_nft(None, &["delete", "table", "ip", TABLE]); // left by the Go version
+    let _ = run_nft(None, &["delete", "table", "ip", TABLE]); // legacy table name
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -205,6 +162,10 @@ pub struct GatewayStatus {
     pub intercept_ports: Vec<u16>,
     pub drop_quic: bool,
     pub ip_forward: bool,
+    pub backend: String,
+    pub backend_supported: bool,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub queue_num: u16,
     pub privilege: String,
     pub privilege_ok: bool,
     pub nft_present: bool,

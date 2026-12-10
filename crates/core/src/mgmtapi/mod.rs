@@ -33,6 +33,7 @@ pub struct MgmtServer {
     /// TUN capture status for /api/status and /api/tun2socks/status.
     pub tun_status: parking_lot::RwLock<Option<StatusFn>>,
     pub gateway_status: parking_lot::RwLock<Option<StatusFn>>,
+    pub host_capture_status: parking_lot::RwLock<Option<StatusFn>>,
     /// Embedders (mobile) can switch the web UI off entirely.
     pub web_ui_disabled: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
     /// Ignore `mgmt_tls` (embedders whose webview cannot trust the CA).
@@ -90,6 +91,7 @@ impl MgmtServer {
             started: Instant::now(),
             tun_status: Default::default(),
             gateway_status: Default::default(),
+            host_capture_status: Default::default(),
             web_ui_disabled: None,
             force_plaintext: false,
             sessions: Default::default(),
@@ -116,6 +118,7 @@ impl MgmtServer {
             .route("/api/status", get(routes::status))
             .route("/api/tun2socks/status", get(routes::tun_status))
             .route("/api/gateway/status", get(routes::gateway_status))
+            .route("/api/host-capture/status", get(routes::host_capture_status))
             .route("/api/tun2socks/download", locked(post(routes::tun_download)))
             .route("/api/policy-errors", get(routes::policy_errors))
             .route("/api/policies", get(routes::list_policies).merge(locked(post(routes::create_policy))))

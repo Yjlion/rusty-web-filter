@@ -1,9 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/webfilter"]
+members = ["crates/core", "crates/webfilter", "crates/ebpf", "crates/ebpf-common"]
+# crates/ebpf only means something for bpfel-unknown-none (built by
+# crates/core/build.rs with the `ebpf` feature).
+default-members = ["crates/core", "crates/webfilter", "crates/ebpf-common"]
 
 [workspace.package]
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Yjlion/rusty-web-filter"
@@ -14,6 +17,12 @@ codegen-units = 1
 strip = true
 panic = "abort"
 opt-level = 3
+
+# The eBPF object keeps its BTF (CO-RE and map metadata) and symbols.
+[profile.release.package.webfilter-ebpf]
+debug = 2
+strip = false
+codegen-units = 1
 
 # Keep dev/test builds fast to run and small on disk: optimise dependencies
 # (the CNN and TLS are unusably slow otherwise) and keep only line tables.

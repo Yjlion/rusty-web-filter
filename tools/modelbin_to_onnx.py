@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Rebuild a standard ONNX model from gowebfilter's NSFWG1 `model.bin`.
+"""Rebuild a standard ONNX model from an NSFWG1 `model.bin`.
 
-The Go project embedded GantMan/nsfw_model (MobileNetV2, MIT) as a flattened
-op list with fp16 weights because it had to run on a hand-written pure-Go
+The NSFWG1 format embeds GantMan/nsfw_model (MobileNetV2, MIT) as a flattened
+op list with fp16 weights for a hand-written inference
 engine. Here we reverse that flattening into an ordinary ONNX graph so the
 Rust build can execute it with tract (a full ONNX runtime). Weights stay the
 same fp16-rounded values, widened to fp32.
 
 Usage: modelbin_to_onnx.py model.bin out.onnx [fixtures.json]
 With fixtures.json, the result is checked against onnxruntime reference
-outputs (the same fixtures the Go engine was verified with).
+outputs (the same fixtures the reference engine was verified with).
 """
 import json
 import struct

@@ -6,8 +6,8 @@ nav_order: 7
 # REST API
 {: .no_toc }
 
-The management server exposes a JSON API under `/api`. It is the same API
-gowebfilter has, with a few additions (marked **new**).
+The management server exposes a JSON API under `/api`. Endpoints added
+since the first release are marked **new**.
 
 1. TOC
 {:toc}
@@ -43,7 +43,8 @@ settings through an administrator's browser. Clients that send no `Origin`
 | GET | `/api/version` | Build version |
 | GET | `/api/status` | Proxy status, listeners, `policy_count`, and `warnings` (**new**): an unprotected management UI, policy files that failed to load, an unreachable DNS filter, ad-block lists not ready |
 | GET | `/api/tun2socks/status` | TUN capture status |
-| GET | `/api/gateway/status` | Gateway mode status |
+| GET | `/api/host-capture/status` | Host capture status (**new**): `backend`, `backend_supported`, `ebpf_compiled_in`, `active`, `transparent_port`, `queue_num`, `counters` (nfqueue), `last_error` |
+| GET | `/api/gateway/status` | Gateway mode status. **New** fields: `backend`, `backend_supported`, `queue_num` and `counters` (`steered`, `passed`, `rejected`, `dns_answers`) for the nfqueue backend |
 
 ## Policies and settings
 

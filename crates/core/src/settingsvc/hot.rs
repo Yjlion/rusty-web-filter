@@ -1,7 +1,7 @@
 //! Which settings apply live and which need a restart.
 //!
-//! Unlike the Go original, listeners and the management server are rebound by
-//! a supervisor on reload, and the capture subsystems (TUN, gateway) are torn
+//! Listeners and the management server are rebound by a supervisor on
+//! reload, and the capture subsystems (TUN, gateway) are torn
 //! down and re-applied, so almost everything is hot. What remains
 //! restart-required are the directories whose stores are opened once (CA key
 //! material, the log database, the policy watcher root).

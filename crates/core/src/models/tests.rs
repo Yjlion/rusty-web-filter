@@ -60,10 +60,34 @@ fn tun_and_gateway_normalization() {
     assert_eq!(s.gateway.intercept_ports, vec![80, 443]);
     assert_eq!(s.gateway.client_cidrs, vec!["10.0.0.0/8"]);
     assert!(s.gateway.drop_quic);
+    assert_eq!(s.gateway.backend, "nftables");
+    assert_eq!(s.gateway.nfqueue, NfqueueConfig::default());
+    assert!(!s.host_capture.enabled);
+    assert_eq!(s.host_capture.backend, "pbr");
+    assert_eq!(s.host_capture.bypass_cidrs, vec!["127.0.0.0/8", "::1/128"]);
     assert_eq!(s.icap.preview_size, 0);
     assert_eq!(s.icap.max_body_bytes, 8 << 20);
     assert_eq!(s.adblock.update_hours, 24);
     assert_eq!(s.adblock.dir, "./adblock");
+}
+
+#[test]
+fn capture_backends_parse() {
+    let s = GlobalSettings::from_json(
+        br#"{"gateway":{"backend":" NFQueue ","accept_routed":true,"nfqueue":{"queue_num":7,"learn_dns":false}},
+             "host_capture":{"enabled":true,"backend":"ebpf","bypass_cidrs":[],"exempt_uids":[1000,0,1000],"nfqueue":null}}"#,
+    )
+    .unwrap();
+    assert_eq!(s.gateway.backend, "nfqueue");
+    assert!(s.gateway.accept_routed);
+    assert_eq!(s.gateway.nfqueue, NfqueueConfig { queue_num: 7, fail_open: true, learn_dns: false });
+    assert!(s.host_capture.enabled);
+    assert_eq!(s.host_capture.backend, "ebpf");
+    assert!(s.host_capture.bypass_cidrs.is_empty());
+    assert_eq!(s.host_capture.exempt_uids, vec![0, 1000]);
+    assert_eq!(s.host_capture.nfqueue.queue_num, 5746);
+    let back = GlobalSettings::from_json(s.to_json_pretty().as_bytes()).unwrap();
+    assert_eq!(back, s);
 }
 
 #[test]

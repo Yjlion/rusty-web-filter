@@ -1,9 +1,8 @@
 # rusty-web-filter
 
 A parental-control web filter in **one self-contained binary**, written in
-Rust. It is a rewrite of [gowebfilter](https://github.com/Yjlion/gowebfilter)
-and a drop-in replacement for it: the same `config/settings.json`, the same
-`policies/*.json`, the same REST API and the same browser management UI.
+Rust: a TLS-intercepting proxy with per-client policies, filtering addons,
+embedded classifiers, SQLite logs and a browser management UI.
 
 **[Documentation](https://yjlion.github.io/rusty-web-filter/)** ·
 **[Download](https://github.com/Yjlion/rusty-web-filter/releases/latest)**
@@ -22,38 +21,19 @@ and a drop-in replacement for it: the same `config/settings.json`, the same
   classifier with a multilingual profanity censor, and an NSFW image
   classifier (MobileNetV2) that also rewrites inline `data:` images.
 - Capture: built-in TUN capture of the host's own traffic (no external
-  tun2socks), and a Linux gateway mode (nftables REDIRECT) for LAN clients,
-  both IPv4 and IPv6.
+  tun2socks); on Linux, host capture without a TUN device and a gateway mode
+  for LAN clients, each with policy routing (TPROXY), NFQUEUE per-flow
+  steering or eBPF backends (gateway also nftables REDIRECT), including
+  upstream-router policy routing; IPv4 and IPv6. Tested against a real
+  kernel in QEMU.
 - Management UI: policy editor, logs/analytics, PAC/WPAD, tools (page
   scanner, DoH lookup, policy simulator, neighbor scan), CA import/export,
   backup/restore, `/metrics` and `/health`.
 - Extras: system tray (Linux and Windows), Windows service, systemd units,
   Docker image.
 
-## What changed compared to gowebfilter
-
-The Go version made several decisions because of Go/`CGO_ENABLED=0`
-constraints. This rewrite does not carry them over:
-
-| gowebfilter | rusty-web-filter |
-|---|---|
-| Hand-written pure-Go neural network executing a custom `model.bin` | Standard ONNX model run by [tract](https://github.com/sonos/tract); same weights, verified against the same reference outputs |
-| Pure-Go SQLite translation (needed a libc patch on Android x86) | Real SQLite, statically linked |
-| TUN capture by downloading and supervising an external `tun2socks` binary | In-process userspace TCP/IP stack; nothing to download |
-| MITM spoke HTTP/1.1 only | HTTP/2 negotiated with clients and origins |
-| Only gzip responses could be inspected (others forced to gzip) | gzip, deflate, brotli and zstd are decoded; uninspected bodies stream through untouched |
-| Every response body buffered in memory | Only bodies an addon inspects are buffered; downloads and video stream |
-| Hand-written ABP parser that skipped unsupported rules | Brave's adblock-rust engine (much wider syntax coverage) |
-| MITM exclusions applied to every client (process-wide) | MITM exclusions and include-mode follow each client's own policy; excluded hosts are spliced without decryption |
-| Listener, management address, TLS and capture changes needed a restart | Applied live; only `cert_dir`, `logs_dir` and `policies_dir` need a restart |
-| Gateway mode IPv4-only; TUN capture IPv4-only | IPv4 and IPv6 |
-| Proxy auth ran PBKDF2 on every plain-HTTP request | Verified credentials are cached |
-| Log pruning ran only every 500 inserts; audit log never pruned | Timed pruning with incremental vacuum; audit log kept at least a year |
-| Animated GIF/WebP scored on the first frame only | Several frames are scored |
-| No category download/delete in the desktop API; no backup | `POST/DELETE /api/categories/{name}`, `/api/categories/update`, `/api/backup`, `/api/backup/restore` |
-
-Not ported: the Android app (the engine is a library crate, `webfilter-core`,
-so a binding can be added later).
+Coming from gowebfilter? See
+[Migrating from gowebfilter](https://yjlion.github.io/rusty-web-filter/migrating-from-gowebfilter.html).
 
 ## Quick start
 
@@ -72,10 +52,6 @@ clients at `127.0.0.1:8080` as their HTTP(S) proxy, and install
 `certs/ca.crt` (also downloadable at `/api/ca-cert`) as a trusted root on
 each client.
 
-Existing gowebfilter installs can point the new binary at the same
-directory: settings, policies, the CA (`ca.crt`/`ca.key`) and the log
-database are read as they are.
-
 ### Commands
 
 ```
@@ -87,6 +63,7 @@ webfilter categories list | update [name...] | delete name...
 webfilter adblock    list | update [name...] | delete name...
 webfilter oui        list | update           | delete
 webfilter tun status | cleanup        (alias: tun2socks)
+webfilter host-capture status | cleanup
 webfilter gateway status | cleanup
 webfilter config validate
 webfilter service install|uninstall|start|stop|status   (Windows)
@@ -104,10 +81,9 @@ docker compose up -d
 
 ## Configuration
 
-Settings and policies use exactly the gowebfilter schema; see
-`config/settings.example.json` and `policies/default.json.example`. The
-`tun2socks` block configures the built-in TUN capture (the name is kept for
-compatibility) and gains an `ipv6` switch.
+See `config/settings.example.json` and `policies/default.json.example`. The
+`tun2socks` block configures the built-in TUN capture (the key name is kept
+for compatibility with older configs).
 
 `PUT /api/settings` answers with `restart_required: [...]`, which is now
 empty except for `cert_dir`, `logs_dir` and `policies_dir`. Runtime
@@ -128,15 +104,21 @@ every user shares the proxy's address, so one person's failed sign-ins slow
 down everyone: protect the UI with the reverse proxy's own authentication,
 or connect to it directly.
 
-## TUN capture and gateway mode
+## Transparent capture
 
-Both need root or `CAP_NET_ADMIN`. For systemd, install
+TUN capture, host capture and gateway mode are described, with a
+comparison of the Linux backends, in [docs/capture.md](docs/capture.md);
+how to test them in a VM is in
+[docs/testing-capture.md](docs/testing-capture.md).
+All need root or `CAP_NET_ADMIN` (eBPF also `CAP_BPF` and `CAP_SYS_ADMIN`). For systemd, install
 `packaging/capture.conf` as a drop-in (`packaging/install.sh <binary>
 --capture` does this). TUN capture uses a private routing table (8888) and
 an fwmark (0x5745) on the engine's own sockets, so it never edits the main
 table and cannot loop; `webfilter tun cleanup` removes everything if a
-process was killed. Gateway mode installs one nftables table
-(`inet webfilter`) and restores the two sysctls it changes.
+process was killed, as do `webfilter host-capture cleanup` and
+`webfilter gateway cleanup` for the other modes. The nftables backends each
+install one table (`inet webfilter`, `webfilter_pbr`, `webfilter_nfq`) and
+the sysctls changed are restored on stop.
 
 ## Size and footprint
 
@@ -161,7 +143,7 @@ exe). `.github/workflows/ci.yml` builds all of them. Releases are cut with
 
 Screenshots in `screenshots/` are produced by `scripts/screenshots.cjs`.
 
-The image model (`assets/nsfw224.onnx`) was rebuilt from gowebfilter's
+The image model (`assets/nsfw224.onnx`) was rebuilt from an NSFWG1
 `model.bin` with `tools/modelbin_to_onnx.py`, which also checks it against
 onnxruntime reference outputs.
 

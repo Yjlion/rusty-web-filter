@@ -63,6 +63,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CaptureCmd,
     },
+    /// Transparent capture of this host's traffic without TUN (Linux).
+    HostCapture {
+        #[command(subcommand)]
+        cmd: CaptureCmd,
+    },
     /// Configuration utilities.
     Config {
         #[command(subcommand)]
@@ -204,8 +209,9 @@ fn main() -> Result<()> {
         Cmd::Categories { cmd } => runtime().block_on(categories(&settings, cmd)),
         Cmd::Adblock { cmd } => runtime().block_on(adblock(&settings, cmd)),
         Cmd::Oui { cmd } => runtime().block_on(oui(&settings, cmd)),
-        Cmd::Tun { cmd } => capture_cmd(&settings, cmd, true),
-        Cmd::Gateway { cmd } => capture_cmd(&settings, cmd, false),
+        Cmd::Tun { cmd } => capture_cmd(&settings, cmd, Capture::Tun),
+        Cmd::Gateway { cmd } => capture_cmd(&settings, cmd, Capture::Gateway),
+        Cmd::HostCapture { cmd } => capture_cmd(&settings, cmd, Capture::Host),
         Cmd::Config { cmd: ConfigCmd::Validate } => validate(&settings),
         #[cfg(windows)]
         Cmd::Service { cmd } => winsvc::command(cmd, &settings),
@@ -411,41 +417,87 @@ async fn oui(settings: &Path, cmd: OuiCmd) -> Result<()> {
     }
 }
 
-fn capture_cmd(settings: &Path, cmd: CaptureCmd, tun: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq)]
+enum Capture {
+    Tun,
+    Gateway,
+    Host,
+}
+
+fn capture_cmd(settings: &Path, cmd: CaptureCmd, which: Capture) -> Result<()> {
+    use webfilter_core::capture::{ebpf, gateway, nfqueue, pbr, privilege, routes};
+    use webfilter_core::models::{BACKEND_EBPF, BACKEND_NFQUEUE, BACKEND_PBR};
+    let s = load(settings)?;
     match cmd {
         CaptureCmd::Status => {
-            let s = load(settings)?;
-            let (ok, detail) = webfilter_core::capture::privilege::has_net_admin();
-            if tun {
-                println!(
+            let (na_ok, detail) = privilege::has_net_admin();
+            let label = |b: bool| if b { "ok" } else { "insufficient" };
+            let nft = || gateway::nft_path().map(|p| p.display().to_string()).unwrap_or_else(|| "not installed".into());
+            let ebpf_line = || ebpf::unsupported_reason().unwrap_or_else(|| "available".into());
+            // Rulesets are shown with placeholder port 15001.
+            match which {
+                Capture::Tun => println!(
                     "enabled:   {}\ndevice:    {}\nroutes:    {}\nprivilege: {detail} ({})\nengine:    built-in (no external tun2socks needed)",
                     s.tun2socks.enabled,
                     s.tun2socks.device_name,
                     s.tun2socks.auto_routes,
-                    if ok { "ok" } else { "insufficient" }
-                );
-            } else {
-                let nft = webfilter_core::capture::gateway::nft_path();
-                println!(
-                    "enabled:   {}\nports:     {:?}\nnft:       {}\nprivilege: {detail} ({})",
-                    s.gateway.enabled,
-                    s.gateway.intercept_ports,
-                    nft.map(|p| p.display().to_string()).unwrap_or_else(|| "not installed".into()),
-                    if ok { "ok" } else { "insufficient" }
-                );
-                println!(
-                    "\nruleset that would be installed (transparent port shown as 15001):\n{}",
-                    webfilter_core::capture::gateway::build_ruleset(&s.gateway, 15001)
-                );
+                    label(na_ok)
+                ),
+                Capture::Gateway => {
+                    let g = &s.gateway;
+                    println!(
+                        "enabled:   {}\nbackend:   {}\ninterface: {}\nports:     {:?}\nnft:       {}\nebpf:      {}\nprivilege: {detail} ({})",
+                        g.enabled,
+                        g.backend,
+                        g.interface,
+                        g.intercept_ports,
+                        nft(),
+                        ebpf_line(),
+                        label(na_ok)
+                    );
+                    let rules = match g.backend.as_str() {
+                        BACKEND_PBR => Some(pbr::gateway_ruleset(g, 15001)),
+                        BACKEND_NFQUEUE => Some(nfqueue::gateway_ruleset(g, 15001)),
+                        BACKEND_EBPF => g.masquerade.then(|| gateway::masquerade_ruleset(g)),
+                        _ => Some(gateway::build_ruleset(g, 15001)),
+                    };
+                    if let Some(r) = rules {
+                        println!("\nruleset that would be installed (transparent port shown as 15001):\n{r}");
+                    }
+                }
+                Capture::Host => {
+                    let h = &s.host_capture;
+                    let (bok, bdetail) = privilege::has_bpf();
+                    println!(
+                        "enabled:   {}\nbackend:   {}\nports:     {:?}\nnft:       {}\nebpf:      {}\nprivilege: {detail} ({}); eBPF: {bdetail} ({})",
+                        h.enabled,
+                        h.backend,
+                        h.intercept_ports,
+                        nft(),
+                        ebpf_line(),
+                        label(na_ok),
+                        label(bok)
+                    );
+                    let rules = match h.backend.as_str() {
+                        BACKEND_PBR => Some(pbr::host_ruleset(h, 15001, routes::MARK)),
+                        BACKEND_NFQUEUE => Some(nfqueue::host_ruleset(h, 15001, routes::MARK)),
+                        _ => None,
+                    };
+                    if let Some(r) = rules {
+                        println!("\nruleset that would be installed (transparent port shown as 15001):\n{r}");
+                    }
+                }
             }
             Ok(())
         }
         CaptureCmd::Cleanup => {
-            let s = load(settings)?;
-            if tun {
-                webfilter_core::capture::routes::teardown(&s.tun2socks.device_name, true);
-            } else {
-                webfilter_core::capture::gateway::cleanup();
+            match which {
+                Capture::Tun => routes::teardown(&s.tun2socks.device_name, true),
+                Capture::Gateway => {
+                    gateway::cleanup();
+                    webfilter_core::capture::cleanup_capture(Some(&s.gateway.interface));
+                }
+                Capture::Host => webfilter_core::capture::cleanup_capture(None),
             }
             println!("cleanup done");
             Ok(())

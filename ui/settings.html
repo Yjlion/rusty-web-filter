@@ -228,6 +228,108 @@
           </div>
         </div>
 
+        <!-- Linux host capture and gateway backend -->
+        <div x-show="settings.host_capture && settings.gateway" x-cloak class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mb-4">
+          <div>
+            <h2 class="text-sm font-semibold text-gray-900">Linux capture backends</h2>
+            <p class="text-xs text-gray-500 mt-0.5">Host capture sends this machine's own web traffic into the filter without a TUN device; the gateway backend decides how LAN traffic routed through this machine is captured. Linux only, root or CAP_NET_ADMIN (eBPF also needs CAP_BPF and CAP_SYS_ADMIN). Host capture and TUN capture cannot be enabled together. Starts, stops and reconfigures as soon as you save.</p>
+          </div>
+          <div class="grid grid-cols-2 gap-3 text-xs">
+            <div class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2">
+              <div class="text-gray-500">Host capture</div>
+              <div class="font-medium" x-text="captureLine(status.host_capture)"></div>
+            </div>
+            <div class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2">
+              <div class="text-gray-500">Gateway</div>
+              <div class="font-medium" x-text="captureLine(status.gateway)"></div>
+            </div>
+          </div>
+          <template x-for="st in [status.host_capture, status.gateway]">
+            <div x-show="st && st.last_error" class="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-3 py-2" x-text="st && st.last_error"></div>
+          </template>
+          <template x-if="settings.host_capture">
+            <div class="space-y-3">
+              <label class="flex items-center gap-3 cursor-pointer">
+                <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.host_capture.enabled" />
+                <span class="text-sm text-gray-700">Enable host capture</span>
+              </label>
+              <div class="grid grid-cols-2 gap-4">
+                <div>
+                  <label class="text-xs font-medium text-gray-700 block mb-1">Host capture backend</label>
+                  <select x-model="settings.host_capture.backend" class="w-full border border-gray-200 rounded-lg px-2 py-2 text-sm bg-card focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <option value="pbr">Policy routing + TPROXY (nftables)</option>
+                    <option value="nfqueue">NFQUEUE steering (per-flow decision)</option>
+                    <option value="ebpf">eBPF cgroup connect hook</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-xs font-medium text-gray-700 block mb-1">Intercepted ports</label>
+                  <input type="text" :value="(settings.host_capture.intercept_ports || []).join(', ')"
+                         @change="settings.host_capture.intercept_ports = parsePorts($event.target.value)"
+                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                </div>
+                <div>
+                  <label class="text-xs font-medium text-gray-700 block mb-1">Bypass CIDRs</label>
+                  <input type="text" :value="(settings.host_capture.bypass_cidrs || []).join(', ')"
+                         @change="settings.host_capture.bypass_cidrs = parseList($event.target.value)"
+                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                </div>
+                <div>
+                  <label class="text-xs font-medium text-gray-700 block mb-1">Exempt user ids <span class="text-gray-400">(optional)</span></label>
+                  <input type="text" :value="(settings.host_capture.exempt_uids || []).join(', ')"
+                         @change="settings.host_capture.exempt_uids = parsePorts($event.target.value, 4294967295)"
+                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                </div>
+              </div>
+              <label class="flex items-center gap-3 cursor-pointer">
+                <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.host_capture.drop_quic" />
+                <span class="text-sm text-gray-700">Drop QUIC <span class="text-gray-400">(UDP 443, so browsers fall back to TCP, which is filtered)</span></span>
+              </label>
+            </div>
+          </template>
+          <template x-if="settings.gateway">
+            <div class="space-y-3 border-t border-gray-100 pt-4">
+              <div class="grid grid-cols-2 gap-4">
+                <div>
+                  <label class="text-xs font-medium text-gray-700 block mb-1">Gateway backend</label>
+                  <select x-model="settings.gateway.backend" class="w-full border border-gray-200 rounded-lg px-2 py-2 text-sm bg-card focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <option value="nftables">nftables REDIRECT (default)</option>
+                    <option value="pbr">Policy routing + TPROXY (no NAT)</option>
+                    <option value="nfqueue">NFQUEUE steering (per-flow decision)</option>
+                    <option value="ebpf">eBPF TC classifier</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="text-xs font-medium text-gray-700 block mb-1">LAN interface</label>
+                  <input type="text" x-model="settings.gateway.interface" placeholder="eth1"
+                         class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+                </div>
+              </div>
+              <label class="flex items-center gap-3 cursor-pointer">
+                <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.gateway.enabled" />
+                <span class="text-sm text-gray-700">Enable gateway mode</span>
+              </label>
+              <label class="flex items-center gap-3 cursor-pointer">
+                <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.gateway.accept_routed" />
+                <span class="text-sm text-gray-700">Accept traffic another router policy-routes here <span class="text-gray-400">(sets loose reverse-path filtering on the LAN interface)</span></span>
+              </label>
+            </div>
+          </template>
+          <template x-for="c in [settings.host_capture, settings.gateway]">
+            <div x-show="c && c.backend === 'nfqueue'" class="grid grid-cols-2 gap-4 text-sm">
+              <div>
+                <label class="text-xs font-medium text-gray-700 block mb-1" x-text="(c === settings.gateway ? 'Gateway' : 'Host') + ' NFQUEUE number'"></label>
+                <input type="number" min="0" max="65535" x-model.number="c.nfqueue.queue_num"
+                       class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
+              </div>
+              <div class="flex flex-col justify-end gap-1">
+                <label class="flex items-center gap-2"><input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="c.nfqueue.fail_open" /> Let traffic through if the filter stops</label>
+                <label class="flex items-center gap-2"><input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="c.nfqueue.learn_dns" /> Learn names from DNS answers</label>
+              </div>
+            </div>
+          </template>
+        </div>
+
         <!-- WireGuard panel -->
         <div x-show="wg.enabled" x-cloak class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mb-4">
           <div>
@@ -760,6 +862,8 @@
               if (!Array.isArray(s.pac_direct_ips)) s.pac_direct_ips = [];
               if (!s.mgmt_hostname) s.mgmt_hostname = 'web.filter';
               s.tun2socks = this.normalizeTun(s.tun2socks);
+              if (s.host_capture && !s.host_capture.nfqueue) s.host_capture.nfqueue = { queue_num: 5746, fail_open: true, learn_dns: true };
+              if (s.gateway && !s.gateway.nfqueue) s.gateway.nfqueue = { queue_num: 5745, fail_open: true, learn_dns: true };
               s.adblock = Object.assign({ dir: './adblock', update_hours: 24, custom_lists: [] }, s.adblock || {});
               this.adblockCustomText = (s.adblock.custom_lists || []).map(l => `${l.name} ${l.url}`).join('\n');
               this.settings = s;
@@ -949,6 +1053,15 @@
           }
           setTimeout(() => { this.alert = ''; }, 5000);
         },
+
+        captureLine(st) {
+          if (!st) return 'unknown';
+          if (!st.supported) return `Unsupported on ${st.platform || 'this platform'}`;
+          const state = st.active ? 'Active' : (st.enabled ? 'Enabled, not active' : 'Off');
+          return st.backend ? `${state} (${st.backend}${st.backend_supported === false ? ', unavailable' : ''})` : state;
+        },
+        parseList(v) { return String(v || '').split(/[\s,]+/).map(x => x.trim()).filter(Boolean); },
+        parsePorts(v, max = 65535) { return this.parseList(v).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= max); },
 
         normalizeTun(t) {
           const d = { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] };

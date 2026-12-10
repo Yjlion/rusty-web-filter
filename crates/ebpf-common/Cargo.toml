@@ -1,0 +1,16 @@
+[package]
+name = "webfilter-ebpf-common"
+description = "Map key/value types shared by the eBPF programs and the loader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+# Userspace side: implement aya::Pod so the types can be map keys/values.
+user = ["dep:aya"]
+
+[dependencies]
+aya = { version = "0.16.0", optional = true, default-features = false }
+
+[lib]
+path = "src/lib.rs"

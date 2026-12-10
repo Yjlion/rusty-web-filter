@@ -18,7 +18,7 @@ gh_edit_repository: https://github.com/Yjlion/rusty-web-filter
 gh_edit_branch: main
 gh_edit_source: docs
 gh_edit_view_mode: edit
-footer_content: "MIT licensed. A Rust rewrite of <a href=\"https://github.com/Yjlion/gowebfilter\">gowebfilter</a>."
+footer_content: "MIT licensed."
 relative_links:
   enabled: true
   collections: false
