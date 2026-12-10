@@ -7,6 +7,8 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-10
+
 ### Added
 - Linux host capture (`host_capture`): this machine's own web traffic
   into the filter without a TUN device, with a `pbr` (nft TPROXY + policy
@@ -188,7 +190,8 @@ HTTP/2 MITM, CONNECT, SOCKS4/5, transparent, ICAP), filtering addons, image
 and text classifiers, ad blocking, management UI and API, TUN and gateway
 capture, CLI, tray and Windows service.
 
-[Unreleased]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Yjlion/rusty-web-filter/compare/v0.1.2...v0.1.3
