@@ -274,9 +274,27 @@ async fn read_icap(s: &mut tokio::net::TcpStream) -> String {
         let t = String::from_utf8_lossy(&out);
         if let Some(i) = t.find("\r\n\r\n") {
             let head = &t[..i];
-            let chunked = head.contains("res-body=") || head.contains("req-body=");
-            if !chunked || t.ends_with("0\r\n\r\n") {
-                return t.into_owned();
+            // The body starts at the Encapsulated offset, after the ICAP head;
+            // it is complete at its last-chunk. An encapsulated HTTP head can
+            // itself end in "0\r\n\r\n" ("Content-Length: 200"), so only
+            // look inside the body.
+            let body_at = head
+                .split("\r\n")
+                .find_map(|l| l.strip_prefix("Encapsulated: "))
+                .and_then(|e| e.split(", ").find_map(|p| p.strip_prefix("res-body=").or(p.strip_prefix("req-body="))))
+                .and_then(|n| n.trim().parse::<usize>().ok());
+            // No body: complete after the encapsulated HTTP head, if any.
+            let has_hdr = head.contains("req-hdr=") || head.contains("res-hdr=");
+            match body_at {
+                None if !has_hdr || t[i + 4..].contains("\r\n\r\n") => return t.into_owned(),
+                None => {}
+                Some(off) => {
+                    if let Some(body) = t.get(i + 4 + off..)
+                        && (body.starts_with("0\r\n\r\n") || body.ends_with("\r\n0\r\n\r\n"))
+                    {
+                        return t.into_owned();
+                    }
+                }
             }
         }
         if n == 0 {

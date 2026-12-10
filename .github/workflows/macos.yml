@@ -1,0 +1,35 @@
+name: macOS build
+
+# Kept out of CI so it never blocks a pull request or main: GitHub's macOS
+# runners are sometimes unavailable for a long time ("job was not acquired").
+# Releases treat macOS the same way (release.yml: build-macos).
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: aarch64-apple-darwin
+      - run: cargo build --release --locked -p webfilter --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: webfilter-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release/webfilter
