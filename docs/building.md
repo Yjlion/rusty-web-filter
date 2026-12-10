@@ -95,7 +95,9 @@ onnxruntime reference outputs.
 
 CI (`.github/workflows/ci.yml`) runs on every push and pull request:
 `cargo fmt --check`, `cargo clippy -D warnings`, the test suite, release
-builds for every target, and a Docker build.
+builds for the Linux and Windows targets, and a Docker build. The macOS build
+runs in its own workflow (`macos.yml`), so an unavailable macOS runner never
+blocks a pull request.
 
 `scripts/smoke.sh target/debug/webfilter` drives real traffic through a
 running binary. It needs internet access.

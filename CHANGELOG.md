@@ -7,6 +7,10 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+### Changed
+- CI: the macOS build runs in its own workflow and no longer fails CI when
+  no macOS runner is available.
+
 ## [0.1.6] - 2026-12-10
 
 ### Added
