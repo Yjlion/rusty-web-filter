@@ -344,8 +344,11 @@ impl CaptureManager {
             }
             BACKEND_EBPF => {
                 let hook = Arc::new(ebpf::HostHook::start(cfg, port, routes::MARK)?);
-                let h2 = hook.clone();
-                crate::proxy::transparent::set_peer_lookup(Some(Arc::new(move |peer| h2.take_original(peer))));
+                #[cfg(target_os = "linux")]
+                {
+                    let h2 = hook.clone();
+                    crate::proxy::transparent::set_peer_lookup(Some(Arc::new(move |peer| h2.take_original(peer))));
+                }
                 st.backend = Backend::EbpfHost(hook);
             }
             other => return Err(format!("host_capture backend {other:?} is not supported")),
@@ -359,6 +362,7 @@ impl CaptureManager {
         if st.active {
             pbr::cleanup_table(pbr::TABLE_HOST);
             let _ = gateway::run_nft(None, &["delete", "table", "inet", nfqueue::TABLE_HOST]);
+            #[cfg(target_os = "linux")]
             if matches!(st.backend, Backend::EbpfHost(_)) {
                 crate::proxy::transparent::set_peer_lookup(None);
             }
