@@ -1,7 +1,7 @@
 //! Ad and tracker blocking from standard filter lists (EasyList & co.),
 //! compiled with Brave's adblock-rust engine. Lists are downloaded at runtime
 //! (never embedded: licences), stored gzipped as `<dir>/<name>.txt.gz` with
-//! an `index.json` (same layout as the Go original), refreshed in the
+//! an `index.json`, refreshed in the
 //! background, and compiled off the request path.
 
 use std::collections::{HashMap, HashSet};

@@ -23,7 +23,7 @@ Both modes can be turned on and off from **Settings** without restarting.
 Creates a virtual network device and sends the host's own TCP traffic
 through the filter. The TCP/IP stack runs inside the process, so no external
 `tun2socks` binary is needed. The settings key is still called `tun2socks`
-for compatibility with gowebfilter.
+for compatibility with older configs.
 
 ```json
 "tun2socks": {

@@ -43,9 +43,7 @@ blocking, logs and a browser management UI.
 - **Runs anywhere.** Single static binary for Linux (x86_64, arm64), Windows
   and macOS. Also includes a system tray, a Windows service, systemd units and a Docker image.
 
-It is a drop-in replacement for
-[gowebfilter](https://github.com/Yjlion/gowebfilter). It reads the same
-settings, policies, CA and log database. See
+Coming from gowebfilter? See
 [Migrating from gowebfilter](migrating-from-gowebfilter.html).
 
 ## Quick start

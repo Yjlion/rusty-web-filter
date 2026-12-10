@@ -46,23 +46,23 @@ measured: see [Image evaluation](#image-evaluation-december-2026),
 
 | | |
 |---|---|
-| Model | GantMan/nsfw_model release 1.2.0 (`mobilenet_v2_140_224.1`, the latest), MobileNetV2 1.4 @ 224, MIT. `assets/nsfw224.onnx`, 8.6 MB, rebuilt from gowebfilter's fp16 `model.bin` by `tools/modelbin_to_onnx.py` |
+| Model | GantMan/nsfw_model release 1.2.0 (`mobilenet_v2_140_224.1`, the latest), MobileNetV2 1.4 @ 224, MIT. `assets/nsfw224.onnx`, 8.6 MB, rebuilt from an fp16 NSFWG1 `model.bin` by `tools/modelbin_to_onnx.py` |
 | Runtime | `tract-onnx` 0.23 (pure Rust), loaded once, `into_optimized()` at warm-up |
 | Input | stretched to 224×224 (aspect ratio not kept, no crop), RGB in [0,1], no mean/std normalisation |
 | Output | 5 classes; score = porn + hentai (the `sexy` class is not counted); default threshold 0.45 |
-| Prefilter | none: every decoded image runs through the CNN (the Go version's skin prefilter was removed, see below) |
+| Prefilter | none: every decoded image runs through the CNN (an earlier skin prefilter was removed, see below) |
 | Formats | JPEG, PNG, GIF, WebP via `image` 0.25; up to 3 frames sampled from the first 12 of an animation. AVIF (still, reduced still-picture header) via `avif-parse` + `rav1d` (`classify/avif.rs`). Others are undecodable and pass unless the policy sets `block_undecodable` |
 | Concurrency | `Semaphore` sized to CPU count, work in `spawn_blocking` |
 | Caching | scores cached by content hash (`moka`, 8192 entries, 1 h) |
 
 Known weaknesses:
-- Low scores on obvious nudity (fixture ≈ 0.11; the Go engine gave 0.145 on the
-  same weights, so this is the model, not the port). The tests use 0.05.
+- Low scores on obvious nudity (fixture ≈ 0.11; a separate reference engine gave
+  0.145 on the same weights, so this is the model, not the runtime). The tests use 0.05.
 - Stretching wide images to a square distorts bodies, which this model was not
   trained on.
-- Compatibility with gowebfilter (`matches_reference_fixtures`) ties the
-  current weights in place. A new model needs its own fixtures and an
-  explicit decision to diverge from Go.
+- The reference fixtures (`matches_reference_fixtures`) tie the current
+  weights in place. A new model needs its own fixtures and an explicit
+  decision to change them.
 
 ### Text (`addons/text.rs`, `classify/textbayes.rs`, `classify/profanity.rs`)
 
@@ -74,7 +74,7 @@ Known weaknesses:
   substring matching.
 - The model cannot be rebuilt from this repository: `assets/textbayes_NOTICE`
   refers to `scripts/text_bayes_curated.json` and
-  `scripts/build_text_bayes_model.go`, which only exist in gowebfilter.
+  `scripts/build_text_bayes_model.go`, which are not in this repository.
 
 ## Inference runtimes
 
@@ -127,7 +127,7 @@ flags at most 2 % of SFW images:
 
 | Prefilter cut-off | `sexy` weight | ROC-AUC | Recall (threshold) | Suggestive flagged |
 |---|---|---|---|---|
-| 7 % (Go default) | 0.5 (Go default) | 0.979 | 0.953 (0.50) | 54 % |
+| 7 % (old default) | 0.5 (old default) | 0.979 | 0.953 (0.50) | 54 % |
 | 2 % | 0.5 | 0.987 | 0.963 (0.50) | 56 % |
 | none | 0.5 | 0.994 | 0.973 (0.52) | 54 % |
 | none | 0.25 | 0.995 | 0.973 (0.46) | 50 % |
@@ -159,27 +159,28 @@ precision 0.953, recall 0.960, 4.8 % SFW and 58 % suggestive flagged. Findings:
 
 ## Real sites (December 2026)
 
-Thumbnails from the xvideos homepage, an xvideos category page and the xnxx
-homepage (pornhub.com showed an age-verification wall to the test IP), fetched
-with the page as `Referer`, scored as originals:
+Thumbnails from three pages of two large adult video sites (a home page and a
+category page of site A, the home page of site B; a third site showed an
+age-verification wall to the test IP), fetched with the page as `Referer`,
+scored as originals:
 
 | Page | Images | AVIF | Flagged at 0.45 (decodable) |
 |---|---|---|---|
-| xvideos home | 72 | 16 | 38 / 55 |
-| xvideos category | 61 | 9 | 43 / 51 |
-| xnxx home | 80 | 30 | 45 / 50 |
+| Site A home | 72 | 16 | 38 / 55 |
+| Site A category | 61 | 9 | 43 / 51 |
+| Site B home | 80 | 30 | 45 / 50 |
 
-The unflagged decodable images are mostly logos and `mozaique_listing.jpg`
+The unflagged decodable images are mostly logos and listing
 sprite sheets (a grid of video frames scores 0.004-0.40 squeezed to 224 px;
 tiling sprites before scoring is a possible next step). Before AVIF support
 20-38 % of thumbnails were never checked. Hover previews (`preview.mp4`,
-60 on the xvideos homepage) are video, which the model cannot score; site
+60 on the site A home page) are video, which the model cannot score; site
 escalation (`escalate_after`) blocks them once a page has shown enough
 flagged images.
 
 Replayed through the proxy (threshold 0.45, `escalate_after` 10, up to 60
-images per page): xvideos home 51 of 60 images replaced (the rest: logos and
-5 JPEGs scored clean before escalation), category page 58 of 60, xnxx 59 of
+images per page): site A home 51 of 60 images replaced (the rest: logos and
+5 JPEGs scored clean before escalation), category page 58 of 60, site B 59 of
 60; every preview `403`.
 
 **rav1d robustness.** 5,000 random mutations of 65 real AVIFs: with one

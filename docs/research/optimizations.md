@@ -4,12 +4,12 @@ parent: Research
 nav_order: 2
 ---
 
-# Optimisation and restructuring after the port
+# Optimisation and restructuring
 {: .no_toc }
 
 A survey of the code in December 2026 (v0.1.3). Nothing was benchmarked;
 impact figures are estimates. Line numbers refer to v0.1.3. The theme: the
-port kept Go's shapes, mainly policies kept as strings and parsed again on
+first version kept compatibility-driven shapes, mainly policies kept as strings and parsed again on
 every request, global mutex-guarded caches, and stringly-typed state.
 
 1. TOC
@@ -35,7 +35,7 @@ section 2, the TLS items in section 4, and the image verdict cache with
 | 7 | Body buffering copies and a global byte budget | Memory on small devices | Small |
 | 8 | Start-up and binary size (NNEF model, adblock `debug-info`, feature trimming) | Start-up, size | Small–medium |
 | 9 | Test-suite structure | Developer time | Small |
-| 10 | Module layout and Go-compat leftovers | Maintainability | Ongoing |
+| 10 | Module layout and compatibility leftovers | Maintainability | Ongoing |
 
 ## 1. Blocking work on async threads
 
@@ -95,7 +95,7 @@ Build a `CompiledPolicy` next to each `Arc<Policy>` in
 - URL patterns compiled once (exact/prefix/suffix enum, or a `RegexSet`);
 - resolved `Arc<DomainSet>` handles for categories and the adblock engine.
 
-Replace Go zero-value habits (`policy_index: i64 = -1`, empty strings for
+Replace zero-value habits (`policy_index: i64 = -1`, empty strings for
 "unset") with `Option`. Optionally memoise the policy choice per
 `(client_ip, minute, generation)`.
 
@@ -123,7 +123,7 @@ Replace Go zero-value habits (`policy_index: i64 = -1`, empty strings for
   label `Vec<String>` on every request. Look up with borrowed keys first, or
   hand out cached `Arc<AtomicU64>` per label set.
 - `wf_action`, `wf_component`, `HostVerdict.reason` and `RequestEntry`
-  (`addons/basic.rs:197-220`, ~9 `String`s per request) are Go string
+  (`addons/basic.rs:197-220`, ~9 `String`s per request) are string
   constants: use enums / `&'static str`, `Arc<str>` for policy names.
 - `engine.rs:360` clones the whole request `HeaderMap` for later hooks; keep
   only what they read.
@@ -192,7 +192,7 @@ is usually the biggest `cargo test` speed-up. Each `Harness`
 (`tests/common/mod.rs:46`) creates a CA, a SQLite writer, watchers and the
 adblock refresher; share what can be shared.
 
-## 10. Structure and Go leftovers
+## 10. Structure and compatibility leftovers
 
 - Settings handling is split across `config`, `settingsvc` and `models`;
   `models/settings.rs:400-440` copies 40 fields by hand that the existing
@@ -203,7 +203,7 @@ adblock refresher; share what can be shared.
 - Fields kept only so old files round-trip (`text_classifier_model_path`,
   `disable_tray`, `settings.rs:382-386`) could be replaced by a
   `#[serde(flatten)] extra` map that preserves unknown keys.
-- `Result<_, String>` everywhere is Go's `error`; `thiserror` is already a
+- `Result<_, String>` everywhere is an untyped error; `thiserror` is already a
   dependency for typed errors.
 - Logstore is in good shape (writer thread, 512-row transactions, cached
   statements, WAL). Remaining: a covering index `(ts, client_ip, action)` for

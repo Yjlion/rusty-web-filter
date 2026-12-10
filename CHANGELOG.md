@@ -158,7 +158,7 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [0.1.0] - 2026-12-02
 
-First release: the Rust rewrite of gowebfilter. Proxy engine (HTTP/1.1 and
+First release. Proxy engine (HTTP/1.1 and
 HTTP/2 MITM, CONNECT, SOCKS4/5, transparent, ICAP), filtering addons, image
 and text classifiers, ad blocking, management UI and API, TUN and gateway
 capture, CLI, tray and Windows service.

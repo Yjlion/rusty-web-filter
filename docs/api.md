@@ -6,8 +6,8 @@ nav_order: 7
 # REST API
 {: .no_toc }
 
-The management server exposes a JSON API under `/api`. It is the same API
-gowebfilter has, with a few additions (marked **new**).
+The management server exposes a JSON API under `/api`. Endpoints added
+since the first release are marked **new**.
 
 1. TOC
 {:toc}

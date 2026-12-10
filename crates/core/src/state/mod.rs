@@ -304,7 +304,7 @@ impl Runtime {
 }
 
 /// Whether `host` falls under a policy's MITM exclusions (decided per
-/// client, unlike the Go original's process-wide union of every policy).
+/// client, not as a process-wide union of every policy).
 pub fn should_splice(policy: Option<&Policy>, host: &str, user_agent: Option<&str>) -> bool {
     let Some(p) = policy else { return false };
     let host = host.to_ascii_lowercase();

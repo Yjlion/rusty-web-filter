@@ -10,8 +10,7 @@ nav_order: 3
 {:toc}
 
 Global settings live in `config/settings.json`. Choose a different file
-with `--settings` or `$WEBFILTER_SETTINGS`. The schema is identical to
-gowebfilter's. Everything can also be edited in the UI under **Settings**,
+with `--settings` or `$WEBFILTER_SETTINGS`. Everything can also be edited in the UI under **Settings**,
 or through `PUT /api/settings`.
 
 ![Settings page]({{ '/screenshots/settings.png' | relative_url }})

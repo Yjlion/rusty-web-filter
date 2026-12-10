@@ -190,7 +190,7 @@ pub fn run_nft(stdin: Option<&str>, args: &[&str]) -> Result<(), String> {
 /// Remove the table (best effort; used by shutdown and `gateway cleanup`).
 pub fn cleanup() {
     let _ = run_nft(None, &["delete", "table", "inet", TABLE]);
-    let _ = run_nft(None, &["delete", "table", "ip", TABLE]); // left by the Go version
+    let _ = run_nft(None, &["delete", "table", "ip", TABLE]); // legacy table name
 }
 
 #[derive(Debug, Clone, Default, Serialize)]

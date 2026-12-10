@@ -4,11 +4,10 @@ Guidance for working in this repository.
 
 ## What this is
 
-A Rust rewrite of gowebfilter (Go): a parental-control MITM proxy with
-per-client policies, filtering addons, embedded classifiers, SQLite logs
-and a browser management UI, shipped as one binary. Config files, the REST
-API and the `ui/` files are compatible with the Go version. See README.md
-for what was deliberately done differently.
+A parental-control MITM proxy with per-client policies, filtering addons,
+embedded classifiers, SQLite logs and a browser management UI, shipped as
+one binary. Config files, the REST API and the `ui/` files stay backwards
+compatible (see docs/migrating-from-gowebfilter.md).
 
 ## Build / test
 
@@ -39,7 +38,7 @@ in the same change; that section becomes the release notes.
 - `crates/core` (`webfilter_core`): everything. `crates/webfilter`: the
   CLI, tray and Windows service only.
 - `core::app` single-sources wiring. **The addon order lives in
-  `build_pipeline` and mirrors the original:** ManagementAccess →
+  `build_pipeline` and is fixed:** ManagementAccess →
   ProxyAuth → PolicyRouter → MitmControl → UrlFilter → Adblock →
   QuicBlocker → DohFilter → SafeSearch → YouTube → Text → Image →
   RequestLogger. `Instance` runs proxy/mgmt and follows settings changes.

@@ -1,7 +1,6 @@
 //! The runtime CA and on-the-fly leaf certificates.
 //!
-//! Compatible with CA material written by the Go original (`certs/ca.crt` +
-//! `certs/ca.key`, SEC1 or PKCS#8 P-256). New CAs are written as PKCS#8.
+//! Reads `certs/ca.crt` + `certs/ca.key` (SEC1 or PKCS#8 P-256). New CAs are written as PKCS#8.
 
 use std::collections::HashMap;
 use std::net::IpAddr;

@@ -1,9 +1,8 @@
 # rusty-web-filter
 
 A parental-control web filter in **one self-contained binary**, written in
-Rust. It is a rewrite of [gowebfilter](https://github.com/Yjlion/gowebfilter)
-and a drop-in replacement for it: the same `config/settings.json`, the same
-`policies/*.json`, the same REST API and the same browser management UI.
+Rust: a TLS-intercepting proxy with per-client policies, filtering addons,
+embedded classifiers, SQLite logs and a browser management UI.
 
 **[Documentation](https://yjlion.github.io/rusty-web-filter/)** ·
 **[Download](https://github.com/Yjlion/rusty-web-filter/releases/latest)**
@@ -30,30 +29,8 @@ and a drop-in replacement for it: the same `config/settings.json`, the same
 - Extras: system tray (Linux and Windows), Windows service, systemd units,
   Docker image.
 
-## What changed compared to gowebfilter
-
-The Go version made several decisions because of Go/`CGO_ENABLED=0`
-constraints. This rewrite does not carry them over:
-
-| gowebfilter | rusty-web-filter |
-|---|---|
-| Hand-written pure-Go neural network executing a custom `model.bin` | Standard ONNX model run by [tract](https://github.com/sonos/tract); same weights, verified against the same reference outputs |
-| Pure-Go SQLite translation (needed a libc patch on Android x86) | Real SQLite, statically linked |
-| TUN capture by downloading and supervising an external `tun2socks` binary | In-process userspace TCP/IP stack; nothing to download |
-| MITM spoke HTTP/1.1 only | HTTP/2 negotiated with clients and origins |
-| Only gzip responses could be inspected (others forced to gzip) | gzip, deflate, brotli and zstd are decoded; uninspected bodies stream through untouched |
-| Every response body buffered in memory | Only bodies an addon inspects are buffered; downloads and video stream |
-| Hand-written ABP parser that skipped unsupported rules | Brave's adblock-rust engine (much wider syntax coverage) |
-| MITM exclusions applied to every client (process-wide) | MITM exclusions and include-mode follow each client's own policy; excluded hosts are spliced without decryption |
-| Listener, management address, TLS and capture changes needed a restart | Applied live; only `cert_dir`, `logs_dir` and `policies_dir` need a restart |
-| Gateway mode IPv4-only; TUN capture IPv4-only | IPv4 and IPv6 |
-| Proxy auth ran PBKDF2 on every plain-HTTP request | Verified credentials are cached |
-| Log pruning ran only every 500 inserts; audit log never pruned | Timed pruning with incremental vacuum; audit log kept at least a year |
-| Animated GIF/WebP scored on the first frame only | Several frames are scored |
-| No category download/delete in the desktop API; no backup | `POST/DELETE /api/categories/{name}`, `/api/categories/update`, `/api/backup`, `/api/backup/restore` |
-
-Not ported: the Android app (the engine is a library crate, `webfilter-core`,
-so a binding can be added later).
+Coming from gowebfilter? See
+[Migrating from gowebfilter](https://yjlion.github.io/rusty-web-filter/migrating-from-gowebfilter.html).
 
 ## Quick start
 
@@ -71,10 +48,6 @@ new CA in `certs/`. Open `http://127.0.0.1:8000` for the management UI, point
 clients at `127.0.0.1:8080` as their HTTP(S) proxy, and install
 `certs/ca.crt` (also downloadable at `/api/ca-cert`) as a trusted root on
 each client.
-
-Existing gowebfilter installs can point the new binary at the same
-directory: settings, policies, the CA (`ca.crt`/`ca.key`) and the log
-database are read as they are.
 
 ### Commands
 
@@ -104,10 +77,9 @@ docker compose up -d
 
 ## Configuration
 
-Settings and policies use exactly the gowebfilter schema; see
-`config/settings.example.json` and `policies/default.json.example`. The
-`tun2socks` block configures the built-in TUN capture (the name is kept for
-compatibility) and gains an `ipv6` switch.
+See `config/settings.example.json` and `policies/default.json.example`. The
+`tun2socks` block configures the built-in TUN capture (the key name is kept
+for compatibility with older configs).
 
 `PUT /api/settings` answers with `restart_required: [...]`, which is now
 empty except for `cert_dir`, `logs_dir` and `policies_dir`. Runtime
@@ -161,7 +133,7 @@ exe). `.github/workflows/ci.yml` builds all of them. Releases are cut with
 
 Screenshots in `screenshots/` are produced by `scripts/screenshots.cjs`.
 
-The image model (`assets/nsfw224.onnx`) was rebuilt from gowebfilter's
+The image model (`assets/nsfw224.onnx`) was rebuilt from an NSFWG1
 `model.bin` with `tools/modelbin_to_onnx.py`, which also checks it against
 onnxruntime reference outputs.
 

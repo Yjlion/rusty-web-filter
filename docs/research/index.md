@@ -11,5 +11,5 @@ recommendations; nothing here is implemented unless it says so.
 
 - [Content classifiers](classifiers.html): NSFW image and text models that
   can run from Rust, and how to improve the current ones.
-- [Optimisation and restructuring](optimizations.html): what the Rust port
-  can do better now that it no longer mirrors the Go code.
+- [Optimisation and restructuring](optimizations.html): what the code can
+  do better than its first, compatibility-driven shapes.

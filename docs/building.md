@@ -60,7 +60,7 @@ take a binary out of the target volume:
 - `ui/`: the management UI, embedded verbatim. Keep it CDN-free.
 - `assets/`: embedded models, word lists and the block-page template.
 
-The image model (`assets/nsfw224.onnx`) was rebuilt from gowebfilter's
+The image model (`assets/nsfw224.onnx`) was rebuilt from an NSFWG1
 `model.bin` with `tools/modelbin_to_onnx.py`, which also checks it against
 onnxruntime reference outputs.
 
