@@ -27,7 +27,8 @@ It needs only Docker (QEMU runs in a container) and is fast with
 Set `QEMU_NO_KVM=1` to force emulation.
 
 1. The binary is built with `--features ebpf` in the development container,
-   unless `WEBFILTER_BIN` names one.
+   unless `WEBFILTER_BIN` names one. The guest is Debian 13 (glibc 2.41):
+   give a static musl build, or one linked against an older glibc.
 2. The Debian 13 cloud image is downloaded once and checked against its
    `SHA512SUMS`. A first boot installs `nftables`, `bpftool`, `python3`,
    `curl` and `openssl`, and the result is kept as the base disk. Both are in

@@ -7,6 +7,7 @@
 #   tests/qemu/run.sh [MODE...]     # default: all modes (see guest/guest.sh)
 #   tests/qemu/run.sh --shell       # boot the test VM and log in (root/wftest)
 #   WEBFILTER_BIN=path tests/qemu/run.sh gateway-pbr
+#     (a static musl build, or one linked against glibc 2.41 or older)
 #
 # Needs Docker; uses /dev/kvm when present (TCG otherwise, much slower).
 # The cloud image and the prepared base disk are cached in tests/qemu/.cache.

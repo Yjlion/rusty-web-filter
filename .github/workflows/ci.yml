@@ -104,6 +104,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-musl
       - uses: ./.github/actions/bpf-toolchain
       - uses: Swatinem/rust-cache@v2
         with:
@@ -116,10 +118,12 @@ jobs:
         with:
           path: tests/qemu/.cache/debian-13-generic-amd64.qcow2
           key: qemu-image-${{ hashFiles('tests/qemu/run.sh') }}
-      - run: cargo build --locked -p webfilter --features ebpf
+      # Static: the runner's glibc is newer than the Debian 13 guest's.
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --locked -p webfilter --features ebpf --target x86_64-unknown-linux-musl
       - run: tests/qemu/run.sh
         env:
-          WEBFILTER_BIN: target/debug/webfilter
+          WEBFILTER_BIN: target/x86_64-unknown-linux-musl/debug/webfilter
       - uses: actions/upload-artifact@v4
         if: always()
         with:

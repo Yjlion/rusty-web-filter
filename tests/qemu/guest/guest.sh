@@ -455,6 +455,11 @@ kernel_supports() {  # MODE -> reason to skip, if any
 }
 
 setup
+if ! v=$("$WF" --version 2>&1); then
+  bad "binary runs" "$v"
+  out "DONE pass=$pass fail=$fail"
+  exit 1
+fi
 for mode in "${MODES[@]}"; do
   out "MODE $mode"
   net_down
