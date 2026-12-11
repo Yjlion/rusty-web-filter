@@ -81,7 +81,7 @@ function Status([string]$path) {
 function Start-Filter([string]$statusPath) {
     $script:Starts++
     $log = Join-Path $Logs "webfilter-$($script:Starts)-$($script:Mode).log"
-    $env:WEBFILTER_LOG = "info,webfilter_core::capture=debug"
+    $env:WEBFILTER_LOG = "info,webfilter_core::capture=debug,webfilter_core::proxy::transparent=trace,webfilter_core::dns=debug"
     $script:Proc = Start-Process -FilePath $Exe -ArgumentList @("run", "--settings", $Settings) -PassThru -NoNewWindow `
         -RedirectStandardOutput "$log.out" -RedirectStandardError $log
     for ($i = 0; $i -lt 150; $i++) {
@@ -111,10 +111,17 @@ function Expect([string]$name, [string]$needle, [string]$url) {
     if ($o.Contains($needle)) { Ok $name } else { Bad $name $o }
 }
 
-function Expect-Filtered {
+function Show-Dns([string]$label) {
+    $d = Get-DnsClientServerAddress -ErrorAction SilentlyContinue | Where-Object { $_.ServerAddresses } |
+        ForEach-Object { "$($_.InterfaceAlias)/$($_.AddressFamily): $($_.ServerAddresses -join ',')" }
+    Write-Host "  info  DNS servers ($label): $($d -join '; ')"
+}
+
+function Expect-Filtered([string]$statusPath) {
     Expect "http blocked" "Access Blocked" "http://example.org/"
     Expect "https blocked (MITM)" "Access Blocked" "https://example.org/"
     Expect "https allowed (MITM, own connections do not loop)" "Example Domain" "https://example.com/"
+    Write-Host "  info  $(Status $statusPath)"
     $st = Status "/api/status"
     if ($st -match '"client_ip":"127\.0\.0\.1"') { Ok "client is this host in the block log" } else { Bad "client is this host in the block log" $st }
 }
@@ -174,12 +181,13 @@ function Mode-Tun {
                "bypass_cidrs": ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "168.63.129.16/32"] }
 '@
     if (-not (Start-Filter "/api/tun2socks/status")) { return }
+    Show-Dns "TUN"
     $half = @(Our-Routes | Where-Object { $_.DestinationPrefix -in @("0.0.0.0/1", "128.0.0.0/1") })
     if ($half.Count -eq 2) { Ok "half-default routes into the TUN" } else { Bad "half-default routes into the TUN" ((Our-Routes | Out-String)) }
     if ((Get-NetRoute -DestinationPrefix "0.0.0.0/0" | Where-Object { $_.RouteMetric -eq 5745 }).Count -eq 0) { Ok "default route untouched" } else { Bad "default route untouched" "" }
     $w = Wfp-Filters
     if ($w -gt 0) { Ok "WFP leak guard ($w filters)" } else { Bad "WFP leak guard" "no webfilter filters" }
-    Expect-Filtered
+    Expect-Filtered "/api/tun2socks/status"
     Lifecycle "tun2socks" "/api/tun2socks/status" "tun"
 }
 
@@ -193,7 +201,7 @@ function Mode-Windivert {
     if ($w -gt 0) { Ok "WFP QUIC drop ($w filters)" } else { Bad "WFP QUIC drop" "no webfilter filters" }
     $sys = Join-Path (Split-Path $Exe) "WinDivert64.sys"
     if (Test-Path $sys) { Ok "driver written next to the exe" } else { Bad "driver written next to the exe" $sys }
-    Expect-Filtered
+    Expect-Filtered "/api/host-capture/status"
     $st = Status "/api/host-capture/status"
     if ($st -match '"reflected":[1-9]') { Ok "counters" } else { Bad "counters" $st }
     Lifecycle "host_capture" "/api/host-capture/status" "host-capture"
@@ -207,6 +215,7 @@ for ($i = 0; $i -lt 100 -and -not (Test-Path "$Data\certs\ca.crt"); $i++) { Star
 Stop-Process -Id $init.Id -Force
 $ca = Import-Certificate -FilePath "$Data\certs\ca.crt" -CertStoreLocation Cert:\LocalMachine\Root
 
+Show-Dns "before"
 try {
     foreach ($m in $Modes) {
         $script:Mode = $m

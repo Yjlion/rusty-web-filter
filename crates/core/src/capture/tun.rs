@@ -148,8 +148,8 @@ impl Drop for AbortOnDrop {
 
 /// A DNS query to an address inside the TUN's own subnet (the adapter's
 /// DNS server on Windows) has no real server behind it: send it to the
-/// system's nameserver instead.
-fn dns_target(dst: SocketAddr, own_net: (Ipv4Addr, u8)) -> SocketAddr {
+/// system's nameservers instead, in turn.
+fn dns_targets(dst: SocketAddr, own_net: (Ipv4Addr, u8)) -> Vec<SocketAddr> {
     let inside = match dst.ip() {
         IpAddr::V4(ip) => {
             let mask = u32::MAX.checked_shl(32 - u32::from(own_net.1.min(32))).unwrap_or(0);
@@ -157,7 +157,13 @@ fn dns_target(dst: SocketAddr, own_net: (Ipv4Addr, u8)) -> SocketAddr {
         }
         IpAddr::V6(ip) => ip.segments()[..4] == TUN_V6.segments()[..4],
     };
-    if inside { crate::proxy::upstream::system_nameserver() } else { dst }
+    if inside {
+        let mut v = crate::proxy::upstream::system_nameservers();
+        v.truncate(3);
+        v
+    } else {
+        vec![dst]
+    }
 }
 
 async fn serve_udp(engine: Arc<Engine>, mut udp: ipstack::IpStackUdpStream, own_net: (Ipv4Addr, u8)) {
@@ -168,10 +174,18 @@ async fn serve_udp(engine: Arc<Engine>, mut udp: ipstack::IpStackUdpStream, own_
     match udp_verdict(dst.port(), &first) {
         UdpVerdict::Drop => {}
         UdpVerdict::ResolveDns => {
-            let server = dns_target(dst, own_net);
+            let servers = dns_targets(dst, own_net);
             let mut q = first;
             loop {
-                if let Some(r) = crate::dns::resolve_for_client(&engine.rt, LOCAL_CLIENT, &q, server).await
+                let mut answer = None;
+                for server in &servers {
+                    answer = crate::dns::resolve_for_client(&engine.rt, LOCAL_CLIENT, &q, *server).await;
+                    if answer.is_some() {
+                        break;
+                    }
+                    tracing::debug!("tun: no DNS answer from {server} (asked {dst})");
+                }
+                if let Some(r) = answer
                     && udp.write_all(&r).await.is_err()
                 {
                     return;
@@ -217,12 +231,13 @@ mod tests {
     fn dns_to_the_tun_subnet_goes_to_a_real_server() {
         let net = (Ipv4Addr::new(198, 18, 0, 1), 15);
         let real: SocketAddr = "10.0.2.3:53".parse().unwrap();
-        assert_eq!(dns_target(real, net), real);
-        assert_eq!(dns_target("198.20.0.2:53".parse().unwrap(), net), "198.20.0.2:53".parse::<SocketAddr>().unwrap());
+        assert_eq!(dns_targets(real, net), vec![real]);
+        let other: SocketAddr = "198.20.0.2:53".parse().unwrap();
+        assert_eq!(dns_targets(other, net), vec![other]);
         for own in ["198.18.0.2:53", "198.19.255.1:53", "[fd77:7766::2]:53"] {
-            let t = dns_target(own.parse().unwrap(), net);
-            assert_ne!(t.to_string(), own);
-            assert_eq!(t.port(), 53);
+            let t = dns_targets(own.parse().unwrap(), net);
+            assert!(!t.is_empty() && t.len() <= 3);
+            assert!(t.iter().all(|a| a.to_string() != own && a.port() == 53));
         }
     }
 }

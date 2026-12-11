@@ -108,8 +108,12 @@ fn resolve(stream: &TcpStream, how: OrigDstSource) -> std::io::Result<SocketAddr
 pub async fn serve(engine: Arc<Engine>, stream: TcpStream, conn: ConnInfo, how: OrigDstSource, listen_port: u16) {
     let dst = match resolve(&stream, how) {
         Ok(d) => d,
-        Err(e) => return tracing::debug!("transparent: no original destination: {e}"),
+        Err(e) => {
+            let peer = stream.peer_addr().map(|p| p.to_string()).unwrap_or_default();
+            return tracing::debug!("transparent: no original destination for {peer}: {e}");
+        }
     };
+    tracing::trace!("transparent: {:?} -> {dst}", stream.peer_addr());
     // A connection straight to the listener (not redirected) would loop.
     let local =
         conn.local.map(|l| SocketAddr::new(crate::state::parse_client_ip(&l.ip().to_string()).unwrap_or(l.ip()), l.port()));

@@ -236,12 +236,33 @@ pub fn resolver() -> &'static DnsResolver {
 static SYSTEM_DNS: OnceLock<Vec<IpAddr>> = OnceLock::new();
 
 /// Where plain DNS goes when a client asked a server that does not exist
-/// (the TUN adapter's own DNS address on Windows): the system's servers as
-/// the process resolver read them, else Cloudflare.
-pub fn system_nameserver() -> SocketAddr {
+/// (the TUN adapter's own DNS address on Windows), in the order to try:
+/// the system's servers as the process resolver read them, IPv4 first,
+/// else Cloudflare.
+pub fn system_nameservers() -> Vec<SocketAddr> {
     let _ = resolver();
-    let ip = SYSTEM_DNS.get().and_then(|v| v.first().copied()).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)));
-    SocketAddr::new(ip, 53)
+    usable_nameservers(SYSTEM_DNS.get().map(Vec::as_slice).unwrap_or_default())
+}
+
+/// Windows lists `fec0:0:0:ffff::1`-`3` (withdrawn site-local defaults) as
+/// the DNS servers of an adapter without any, such as a new TUN adapter:
+/// nothing answers there.
+fn usable_nameservers(ips: &[IpAddr]) -> Vec<SocketAddr> {
+    let usable = |ip: &IpAddr| match ip {
+        IpAddr::V4(a) => !a.is_unspecified(),
+        IpAddr::V6(a) => !a.is_unspecified() && (a.segments()[0] & 0xffc0) != 0xfec0,
+    };
+    let mut out: Vec<SocketAddr> = vec![];
+    for ip in ips.iter().filter(|ip| ip.is_ipv4()).chain(ips.iter().filter(|ip| ip.is_ipv6())) {
+        let a = SocketAddr::new(*ip, 53);
+        if usable(ip) && !out.contains(&a) {
+            out.push(a);
+        }
+    }
+    if out.is_empty() {
+        out.push(SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)), 53));
+    }
+    out
 }
 
 /// Resolve `host` (an IP literal short-circuits).
@@ -708,5 +729,16 @@ mod tests {
         assert_eq!(parse_parent_proxy("http://proxy", "").unwrap().unwrap().port, 80);
         assert!(parse_parent_proxy("socks5://proxy:1080", "").is_err());
         assert!(parse_parent_proxy("https://proxy:443", "").is_err());
+    }
+
+    #[test]
+    fn nameserver_order() {
+        let ips: Vec<IpAddr> = ["fec0:0:0:ffff::1", "2001:db8::53", "10.0.2.3", "0.0.0.0", "10.0.2.3", "168.63.129.16"]
+            .iter()
+            .map(|s| s.parse().unwrap())
+            .collect();
+        let got: Vec<String> = usable_nameservers(&ips).iter().map(|a| a.to_string()).collect();
+        assert_eq!(got, ["10.0.2.3:53", "168.63.129.16:53", "[2001:db8::53]:53"]);
+        assert_eq!(usable_nameservers(&["fec0:0:0:ffff::2".parse().unwrap()]), vec!["1.1.1.1:53".parse().unwrap()]);
     }
 }

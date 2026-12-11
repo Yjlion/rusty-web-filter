@@ -48,7 +48,7 @@ mod imp {
     use windows::Win32::Foundation::HANDLE;
 
     use super::Lookup;
-    use crate::capture::divert_nat::{Nat, Verdict, filter_string};
+    use crate::capture::divert_nat::{Nat, Verdict, filter_string, parse};
     use crate::models::HostCaptureConfig;
 
     const SYS_NAME: &str = "WinDivert64.sys";
@@ -238,6 +238,8 @@ mod imp {
 
     fn run(h: &Handle, nat: &Mutex<Nat>, c: &Counters) {
         let mut buf = vec![0u8; sys::WINDIVERT_MTU_MAX as usize];
+        // Debug: the first reflections, as received and as re-injected.
+        let mut traced = 0u32;
         loop {
             let mut addr = sys::address::WINDIVERT_ADDRESS::default();
             let mut len = 0u32;
@@ -254,6 +256,8 @@ mod imp {
             }
             let p = &mut buf[..len as usize];
             let now = Instant::now();
+            let trace = traced < 40 && tracing::enabled!(tracing::Level::DEBUG);
+            let seen = if trace { parse(p) } else { None };
             let verdict = {
                 let mut n = nat.lock();
                 let before = n.len();
@@ -270,6 +274,17 @@ mod imp {
                 addr.set_outbound(false);
                 unsafe {
                     let _ = sys::WinDivertHelperCalcChecksums(p.as_mut_ptr().cast(), len, &mut addr, sys::ChecksumFlags::new());
+                }
+                if let (Some(a), Some(b)) = (seen, parse(p).filter(|_| trace)) {
+                    traced += 1;
+                    tracing::debug!(
+                        "windivert: {} -> {} flags {:#04x} reflected as {} -> {}",
+                        a.src,
+                        a.dst,
+                        a.flags,
+                        b.src,
+                        b.dst
+                    );
                 }
             } else {
                 c.passed.fetch_add(1, Ordering::Relaxed);
