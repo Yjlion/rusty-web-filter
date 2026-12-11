@@ -17,7 +17,7 @@ pub fn load_settings(path: &Path) -> Result<GlobalSettings> {
     // A runtime dir the file does not set would otherwise default to a
     // CWD-relative path ("./certs" ...); root it beside the config instead.
     // Values the file does set are kept as written.
-    let v: serde_json::Value = serde_json::from_slice(&data).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_slice(crate::models::de::strip_bom(&data)).unwrap_or_default();
     let boot = bootstrap_settings(path);
     let missing = |k: &str| v.get(k).is_none();
     if missing("cert_dir") {

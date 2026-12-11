@@ -1,7 +1,10 @@
-//! Every outbound connection the engine makes goes through here, so that in
-//! TUN-capture mode each socket carries the egress fwmark that exempts it
-//! from capture - including DNS, which uses a resolver built on the same
-//! socket factory (no global resolver bypass to work around).
+//! Every outbound connection the engine makes goes through here, so that
+//! while capture runs each socket is exempt from it - including DNS, which
+//! uses a resolver built on the same socket factory (no global resolver
+//! bypass to work around). On Linux sockets carry the egress fwmark; on
+//! Windows they are pinned to the physical interface (`IP_UNICAST_IF`), and
+//! with the WinDivert backend their local ports are recorded so the packet
+//! loop can tell them from the host's own connections.
 //!
 //! With an upstream (parent) proxy configured, origin connections are
 //! tunnelled through it with CONNECT and plain-HTTP requests are sent to it
@@ -11,7 +14,7 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -38,42 +41,142 @@ pub fn egress_mark() -> u32 {
     EGRESS_MARK.load(Ordering::Relaxed)
 }
 
-fn apply_mark(sock: socket2::SockRef<'_>) {
+/// Windows: interface indexes (IPv4, IPv6) engine sockets are pinned to
+/// while TUN capture runs (0 = not pinned).
+static EGRESS_IF_V4: AtomicU32 = AtomicU32::new(0);
+static EGRESS_IF_V6: AtomicU32 = AtomicU32::new(0);
+
+/// Pin engine sockets to these interfaces (Windows; 0 unpins), so they leave
+/// by the physical interface instead of looping into the TUN.
+pub fn set_egress_interface(v4: u32, v6: u32) {
+    EGRESS_IF_V4.store(v4, Ordering::SeqCst);
+    EGRESS_IF_V6.store(v6, Ordering::SeqCst);
+}
+
+pub fn egress_interface() -> (u32, u32) {
+    (EGRESS_IF_V4.load(Ordering::Relaxed), EGRESS_IF_V6.load(Ordering::Relaxed))
+}
+
+/// Exempt a new engine socket of family `v6` from capture.
+fn apply_egress(sock: socket2::SockRef<'_>, v6: bool) {
     let mark = egress_mark();
-    if mark == 0 {
-        return;
-    }
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    if let Err(e) = sock.set_mark(mark) {
+    if mark != 0
+        && let Err(e) = sock.set_mark(mark)
+    {
         tracing::warn!("upstream: could not mark socket: {e}");
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    let _ = sock;
+    #[cfg(windows)]
+    {
+        let (i4, i6) = egress_interface();
+        let idx = if v6 { i6 } else { i4 };
+        if idx != 0
+            && let Err(e) = set_unicast_if(&sock, v6, idx)
+        {
+            tracing::warn!("upstream: could not pin socket to interface {idx}: {e}");
+        }
+    }
+    let _ = (sock, v6, mark);
+}
+
+/// `IP_UNICAST_IF` (index in network byte order) / `IPV6_UNICAST_IF` (host
+/// order): the socket leaves by `idx` whatever the routing table says.
+#[cfg(windows)]
+fn set_unicast_if(sock: &socket2::SockRef<'_>, v6: bool, idx: u32) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock as ws;
+    let (level, opt, val) =
+        if v6 { (ws::IPPROTO_IPV6, ws::IPV6_UNICAST_IF, idx) } else { (ws::IPPROTO_IP, ws::IP_UNICAST_IF, idx.to_be()) };
+    let rc = unsafe {
+        ws::setsockopt(
+            sock.as_raw_socket() as ws::SOCKET,
+            level,
+            opt,
+            &val as *const u32 as *const u8,
+            std::mem::size_of::<u32>() as i32,
+        )
+    };
+    if rc != 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+}
+
+// ------------------------------------------------------------------ own ports
+
+/// Whether the engine records the local ports of its outgoing TCP
+/// connections (the WinDivert backend sees every host connection to the
+/// intercepted ports, its own included, and must let those pass).
+static TRACK_OWN_PORTS: AtomicBool = AtomicBool::new(false);
+static OWN_PORTS: LazyLock<parking_lot::Mutex<std::collections::HashSet<u16>>> = LazyLock::new(Default::default);
+
+/// Turn own-port tracking on or off (off forgets every recorded port).
+pub fn track_own_ports(on: bool) {
+    TRACK_OWN_PORTS.store(on, Ordering::SeqCst);
+    if !on {
+        OWN_PORTS.lock().clear();
+    }
+}
+
+/// Whether `port` is the local port of an engine connection still being
+/// established (its SYN, and any retransmission, must not be captured).
+pub fn is_own_port(port: u16) -> bool {
+    TRACK_OWN_PORTS.load(Ordering::Relaxed) && OWN_PORTS.lock().contains(&port)
+}
+
+/// Keeps a local port recorded until the connection attempt ends: after
+/// the handshake no packet can start a captured flow.
+struct OwnPort(u16);
+
+impl Drop for OwnPort {
+    fn drop(&mut self) {
+        OWN_PORTS.lock().remove(&self.0);
+    }
+}
+
+/// When tracking, bind `s` (to `bind` or an ephemeral port) before the
+/// connect so its local port is known before the first SYN leaves.
+fn reserve_own_port(s: &TcpSocket, server: &SocketAddr, bind: Option<SocketAddr>) -> io::Result<Option<OwnPort>> {
+    if !TRACK_OWN_PORTS.load(Ordering::Relaxed) {
+        if let Some(b) = bind {
+            s.bind(b)?;
+        }
+        return Ok(None);
+    }
+    let any: IpAddr =
+        if server.is_ipv4() { std::net::Ipv4Addr::UNSPECIFIED.into() } else { std::net::Ipv6Addr::UNSPECIFIED.into() };
+    s.bind(bind.unwrap_or(SocketAddr::new(any, 0)))?;
+    let port = s.local_addr()?.port();
+    OWN_PORTS.lock().insert(port);
+    Ok(Some(OwnPort(port)))
 }
 
 fn new_tcp_socket(addr: &SocketAddr) -> io::Result<TcpSocket> {
     let s = if addr.is_ipv4() { TcpSocket::new_v4()? } else { TcpSocket::new_v6()? };
-    apply_mark(socket2::SockRef::from(&s));
+    apply_egress(socket2::SockRef::from(&s), addr.is_ipv6());
     s.set_nodelay(true)?;
     Ok(s)
 }
 
-/// A marked UDP socket bound to `local`.
+/// An exempt UDP socket bound to `local`.
 pub async fn bind_udp(local: SocketAddr) -> io::Result<UdpSocket> {
     let s = socket2::Socket::new(socket2::Domain::for_address(local), socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
-    apply_mark(socket2::SockRef::from(&s));
+    apply_egress(socket2::SockRef::from(&s), local.is_ipv6());
     s.set_nonblocking(true)?;
     s.bind(&local.into())?;
     UdpSocket::from_std(s.into())
 }
 
-/// Connect to one address with the egress mark and a timeout.
-pub async fn connect_addr(addr: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+/// Connect an exempt socket to `addr` within `timeout`.
+async fn connect_exempt(addr: SocketAddr, bind: Option<SocketAddr>, timeout: Duration) -> io::Result<TcpStream> {
     let s = new_tcp_socket(&addr)?;
+    let _own = reserve_own_port(&s, &addr, bind)?;
     match tokio::time::timeout(timeout, s.connect(addr)).await {
         Ok(r) => r,
         Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("connect {addr}: timed out"))),
     }
+}
+
+/// Connect to one address, exempt from capture, with a timeout.
+pub async fn connect_addr(addr: SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+    connect_exempt(addr, None, timeout).await
 }
 
 // ------------------------------------------------------------------ DNS
@@ -97,16 +200,7 @@ impl RuntimeProvider for MarkedRuntime {
         bind: Option<SocketAddr>,
         wait: Option<Duration>,
     ) -> Pin<Box<dyn Send + Future<Output = io::Result<Self::Tcp>>>> {
-        Box::pin(async move {
-            let s = new_tcp_socket(&server)?;
-            if let Some(b) = bind {
-                s.bind(b)?;
-            }
-            match tokio::time::timeout(wait.unwrap_or(Duration::from_secs(5)), s.connect(server)).await {
-                Ok(r) => r.map(AsyncIoTokioAsStd),
-                Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, "TCP connect timed out")),
-            }
-        })
+        Box::pin(async move { connect_exempt(server, bind, wait.unwrap_or(Duration::from_secs(5))).await.map(AsyncIoTokioAsStd) })
     }
 
     fn bind_udp(&self, local: SocketAddr, _server: SocketAddr) -> Pin<Box<dyn Send + Future<Output = io::Result<Self::Udp>>>> {
@@ -120,8 +214,13 @@ pub type DnsResolver = Resolver<MarkedRuntime>;
 /// resolvers when none can be read (containers, Android).
 pub fn resolver() -> &'static DnsResolver {
     static R: OnceLock<DnsResolver> = OnceLock::new();
-    R.get_or_init(|| match Resolver::builder(MarkedRuntime::default()) {
-        Ok(b) => b.build().expect("resolver"),
+    R.get_or_init(|| match hickory_resolver::system_conf::read_system_conf() {
+        Ok((config, opts)) => {
+            let _ = SYSTEM_DNS.set(config.name_servers().iter().map(|n| n.ip).collect());
+            let mut b = Resolver::builder_with_config(config, MarkedRuntime::default());
+            *b.options_mut() = opts;
+            b.build().expect("resolver")
+        }
         Err(e) => {
             tracing::warn!("dns: system configuration unreadable ({e}); using Cloudflare");
             Resolver::builder_with_config(
@@ -132,6 +231,17 @@ pub fn resolver() -> &'static DnsResolver {
             .expect("resolver")
         }
     })
+}
+
+static SYSTEM_DNS: OnceLock<Vec<IpAddr>> = OnceLock::new();
+
+/// Where plain DNS goes when a client asked a server that does not exist
+/// (the TUN adapter's own DNS address on Windows): the system's servers as
+/// the process resolver read them, else Cloudflare.
+pub fn system_nameserver() -> SocketAddr {
+    let _ = resolver();
+    let ip = SYSTEM_DNS.get().and_then(|v| v.first().copied()).unwrap_or(IpAddr::V4(std::net::Ipv4Addr::new(1, 1, 1, 1)));
+    SocketAddr::new(ip, 53)
 }
 
 /// Resolve `host` (an IP literal short-circuits).
@@ -562,6 +672,29 @@ pub async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// With own-port tracking on, sockets are bound before connecting and
+    /// their port is recorded only while the connection is being made.
+    #[tokio::test]
+    async fn own_ports_while_connecting() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { while l.accept().await.is_ok() {} });
+        track_own_ports(true);
+        let s = TcpSocket::new_v4().unwrap();
+        let guard = reserve_own_port(&s, &addr, None).unwrap().expect("tracking is on");
+        let port = s.local_addr().unwrap().port();
+        assert_eq!(guard.0, port);
+        assert!(is_own_port(port), "recorded before the SYN leaves");
+        let stream = s.connect(addr).await.unwrap();
+        drop(guard);
+        assert!(!is_own_port(port), "forgotten once connected");
+        assert_eq!(stream.local_addr().unwrap().port(), port);
+        // The full path connects too.
+        connect_addr(addr, Duration::from_secs(5)).await.unwrap();
+        track_own_ports(false);
+        assert!(!is_own_port(port));
+    }
 
     #[test]
     fn parent_proxy_settings() {

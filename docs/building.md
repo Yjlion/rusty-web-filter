@@ -25,7 +25,7 @@ slow to build on small machines.
 | Target | Notes |
 |---|---|
 | `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | Fully static binaries (install `musl-tools`) |
-| `x86_64-pc-windows-msvc` | Embeds `wintun.dll`. GNU builds need `wintun.dll` beside the exe |
+| `x86_64-pc-windows-msvc` | Embeds `wintun.dll`. GNU builds need `wintun.dll` beside the exe. Add `--features windivert` for WinDivert host capture ([below](#windivert)) |
 | `aarch64-apple-darwin`, `x86_64-apple-darwin` | macOS. TUN routes must be added by hand (see [capture](capture.html)) |
 
 Docker: `docker build -t webfilter .`
@@ -55,6 +55,43 @@ per-kernel build. The programs use only stable UAPI contexts
 default workspace member, so `cargo build --workspace` does not try to
 build it for the host. The development container has everything installed.
 The Linux release binaries are built with the feature.
+
+### WinDivert
+
+The Windows `windivert` host-capture backend
+([Transparent capture](capture.html#windows-windivert)) is behind the
+`windivert` cargo feature, off by default. It uses the
+[`windivert-sys`](https://crates.io/crates/windivert-sys) bindings to
+[WinDivert](https://reqrypt.org/windivert.html) 2.2. The signed kernel
+driver `WinDivert64.sys` cannot be built here, so it is taken from the
+official release:
+
+```powershell
+# WinDivert-2.2.2-A.zip, sha256 63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15
+Invoke-WebRequest https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip -OutFile WinDivert.zip
+Expand-Archive WinDivert.zip .
+$env:WINDIVERT_PATH = "$PWD\WinDivert-2.2.2-A\x64"
+$env:WINDIVERT_STATIC = "1"
+cargo build --release -p webfilter --features windivert
+```
+
+- `WINDIVERT_STATIC=1` compiles the WinDivert library into the binary (no
+  `WinDivert.dll`). Without it, `WinDivert.dll` from `WINDIVERT_PATH` is
+  linked and must sit beside the exe.
+- `crates/core/build.rs` embeds `WINDIVERT_PATH\WinDivert64.sys`. At
+  start-up the filter writes it next to the executable, which is where
+  WinDivert loads the driver from. If it was not embedded, copy it there
+  yourself.
+
+The Windows release binary is built this way, and its archive carries
+WinDivert's licence (LGPLv3, or GPLv2 at your option; the Rust bindings
+are LGPL-3.0-or-later). The development container can type-check the
+Windows code with the GNU target; set `WINDIVERT_PATH` to any directory
+that holds the three files from the `x64` folder:
+
+```bash
+docker/dev.sh cargo clippy -p webfilter --target x86_64-pc-windows-gnu -- -D warnings
+```
 
 ## Develop in Docker
 

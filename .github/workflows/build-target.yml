@@ -29,7 +29,10 @@ jobs:
       # Linux binaries carry the eBPF capture backends.
       - if: contains(inputs.target, 'linux')
         uses: ./.github/actions/bpf-toolchain
-      - run: cargo build --release --locked -p webfilter --target ${{ inputs.target }} ${{ contains(inputs.target, 'linux') && '--features ebpf' || '' }}
+      # Windows binaries carry the WinDivert host-capture backend.
+      - if: contains(inputs.target, 'windows')
+        uses: ./.github/actions/windivert
+      - run: cargo build --release --locked -p webfilter --target ${{ inputs.target }} ${{ contains(inputs.target, 'linux') && '--features ebpf' || '' }} ${{ contains(inputs.target, 'windows') && '--features windivert' || '' }}
       - name: Package
         shell: bash
         run: |
@@ -39,6 +42,7 @@ jobs:
           cp config/settings.example.json "dist/$NAME/config/"
           cp policies/default.json.example "dist/$NAME/policies/"
           if [[ "$TARGET" == *linux* ]]; then cp -r packaging "dist/$NAME/"; fi
+          if [[ "$TARGET" == *windows* ]]; then cp "$WINDIVERT_LICENSE" "dist/$NAME/WinDivert-LICENSE.txt"; fi
           cd dist
           if [[ "$TARGET" == *windows* ]]; then
             7z a -tzip "$NAME.zip" "$NAME" >/dev/null

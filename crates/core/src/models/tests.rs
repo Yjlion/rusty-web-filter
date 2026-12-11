@@ -63,12 +63,37 @@ fn tun_and_gateway_normalization() {
     assert_eq!(s.gateway.backend, "nftables");
     assert_eq!(s.gateway.nfqueue, NfqueueConfig::default());
     assert!(!s.host_capture.enabled);
-    assert_eq!(s.host_capture.backend, "pbr");
+    // The platform's own backend: pbr on Linux, windivert on Windows.
+    assert_eq!(s.host_capture.backend, default_host_backend());
+    assert_eq!(default_host_backend(), if cfg!(windows) { "windivert" } else { "pbr" });
     assert_eq!(s.host_capture.bypass_cidrs, vec!["127.0.0.0/8", "::1/128"]);
+    // Configs written before leak_guard existed get it on.
+    assert!(s.tun2socks.leak_guard);
     assert_eq!(s.icap.preview_size, 0);
     assert_eq!(s.icap.max_body_bytes, 8 << 20);
     assert_eq!(s.adblock.update_hours, 24);
     assert_eq!(s.adblock.dir, "./adblock");
+}
+
+#[test]
+fn json_with_bom() {
+    let s = GlobalSettings::from_json(b"\xEF\xBB\xBF{\"mgmt_port\": 8001}").unwrap();
+    assert_eq!(s.mgmt_port, 8001);
+    let p = Policy::from_json(b"\xEF\xBB\xBF{\"name\": \"kids\"}").unwrap();
+    assert_eq!(p.name, "kids");
+}
+
+#[test]
+fn host_backends_per_platform() {
+    assert_eq!(host_backends_for("windows"), ["windivert"]);
+    assert_eq!(host_backends_for("linux"), ["pbr", "nfqueue", "ebpf"]);
+    assert!(host_backends_for("macos").is_empty());
+    for os in ["windows", "linux"] {
+        assert!(host_backends_for(os).iter().all(|b| HOST_BACKENDS.contains(b)));
+    }
+    let s = GlobalSettings::from_json(br#"{"tun2socks":{"leak_guard":false},"host_capture":{"backend":"WinDivert"}}"#).unwrap();
+    assert!(!s.tun2socks.leak_guard);
+    assert_eq!(s.host_capture.backend, "windivert");
 }
 
 #[test]

@@ -7,10 +7,11 @@
 //! REDIRECT (nftables, NFQUEUE steering) keeps it in conntrack
 //! (`SO_ORIGINAL_DST`); TPROXY and `bpf_sk_assign` deliver to a transparent
 //! socket whose local address is the destination; the eBPF connect hook
-//! records it in a map, looked up by the client's address.
+//! records it in a map, looked up by the client's address. On Windows the
+//! WinDivert backend reflects packets into the listener and keeps the
+//! destination in its flow table, looked up the same way.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::os::fd::AsRawFd;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -23,7 +24,10 @@ use super::redirected::serve_redirected;
 /// The destination the client dialled before netfilter redirected it.
 /// IPv4 clients on a dual-stack listener appear v4-mapped, so the IPv4
 /// option is tried first and the IPv6 one second.
+#[cfg(any(target_os = "linux", target_os = "android"))]
 pub fn original_dst(s: &TcpStream) -> std::io::Result<SocketAddr> {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    use std::os::fd::AsRawFd;
     let fd = s.as_raw_fd();
     unsafe {
         let mut addr: libc::sockaddr_in = std::mem::zeroed();
@@ -43,13 +47,19 @@ pub fn original_dst(s: &TcpStream) -> std::io::Result<SocketAddr> {
     }
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn original_dst(_: &TcpStream) -> std::io::Result<SocketAddr> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "SO_ORIGINAL_DST is Linux-only"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OrigDstSource {
     /// `SO_ORIGINAL_DST` (REDIRECT).
     Conntrack,
     /// The socket's local address (TPROXY, `bpf_sk_assign`).
     LocalAddr,
-    /// The lookup registered with [`set_peer_lookup`] (eBPF connect hook).
+    /// The lookup registered with [`set_peer_lookup`] (eBPF connect hook,
+    /// WinDivert flow table).
     PeerLookup,
 }
 
@@ -58,7 +68,7 @@ impl OrigDstSource {
         match mode {
             "transparent" => Some(OrigDstSource::Conntrack),
             "tproxy" => Some(OrigDstSource::LocalAddr),
-            "bpfredir" => Some(OrigDstSource::PeerLookup),
+            "bpfredir" | "divert" => Some(OrigDstSource::PeerLookup),
             _ => None,
         }
     }

@@ -23,6 +23,7 @@ use crate::models::ListenSpec;
 pub fn served_mode(mode: &str) -> bool {
     matches!(mode, "regular" | "socks4" | "socks5" | "icap")
         || (mode == "transparent" && cfg!(any(target_os = "linux", target_os = "android")))
+        || (mode == "divert" && cfg!(windows))
 }
 
 #[derive(Debug, Clone)]
@@ -140,7 +141,8 @@ impl ListenerSet {
     /// otherwise identical entries apart.
     /// Modes: `transparent` (REDIRECT, `SO_ORIGINAL_DST`), `tproxy` (TPROXY
     /// or `bpf_sk_assign`: the local address is the destination) and
-    /// `bpfredir` (cgroup connect hook: looked up in the eBPF map).
+    /// `bpfredir` (cgroup connect hook: looked up in the eBPF map) and
+    /// `divert` (WinDivert reflection: looked up in its flow table).
     pub async fn reconcile_internal(self: &Arc<Self>, entry: &str) -> Option<String> {
         if self.active.lock().contains_key(entry) {
             return None;
@@ -182,7 +184,7 @@ fn mode_label(spec: &ListenSpec) -> &'static str {
         ("socks4", true) => "tls+socks4",
         ("icap", false) => "icap",
         ("icap", true) => "icaps",
-        ("transparent" | "tproxy" | "bpfredir", _) => "transparent",
+        ("transparent" | "tproxy" | "bpfredir" | "divert", _) => "transparent",
         _ => "other",
     }
 }
@@ -194,13 +196,14 @@ async fn dispatch(engine: Arc<Engine>, stream: TcpStream, peer: SocketAddr, spec
     metrics::connection(label);
     let _ = stream.set_nodelay(true);
     let local = stream.local_addr().ok();
-    let conn = ConnInfo {
-        client_ip: crate::state::parse_client_ip(&peer.ip().to_string()).map(|i| i.to_string()).unwrap_or_default(),
-        local,
-        conn_id: engine.next_conn_id(),
-        mode: label,
-        auth_lease: None,
+    // WinDivert reflects captured flows: the peer is the server's address,
+    // and the client is always this host.
+    let client_ip = if spec.mode == "divert" {
+        crate::capture::tun::LOCAL_CLIENT.to_string()
+    } else {
+        crate::state::parse_client_ip(&peer.ip().to_string()).map(|i| i.to_string()).unwrap_or_default()
     };
+    let conn = ConnInfo { client_ip, local, conn_id: engine.next_conn_id(), mode: label, auth_lease: None };
     if spec.tls {
         // TLS-wrapped listener: present a CA-minted leaf for the address the
         // client connected to (IP-literal clients send no SNI).
@@ -212,7 +215,6 @@ async fn dispatch(engine: Arc<Engine>, stream: TcpStream, peer: SocketAddr, spec
         };
         serve_mode(engine, tls, conn, &spec.mode).await
     } else {
-        #[cfg(any(target_os = "linux", target_os = "android"))]
         if let Some(how) = super::transparent::OrigDstSource::for_mode(&spec.mode) {
             return super::transparent::serve(engine, stream, conn, how, spec.port).await;
         }

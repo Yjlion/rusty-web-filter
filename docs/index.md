@@ -36,8 +36,9 @@ blocking, logs and a browser management UI.
   - an NSFW image classifier that blurs or blocks flagged images
 - **Many ways in.** HTTP and HTTPS proxy, SOCKS4/4a, SOCKS5 with UDP, a
   transparent proxy, ICAP for Squid, built-in TUN capture of the host's own
-  traffic, and on Linux host capture and a gateway mode for a whole LAN
-  (policy routing, NFQUEUE or eBPF).
+  traffic, host capture without a TUN device (Linux: policy routing,
+  NFQUEUE or eBPF; Windows: WinDivert) and, on Linux, a gateway mode for a
+  whole LAN.
 - **Management UI.** Includes a policy editor, logs and analytics, diagnostic
   tools, PAC/WPAD, CA import and export, and backup and restore. Also exposes
   `/metrics` and `/health`.

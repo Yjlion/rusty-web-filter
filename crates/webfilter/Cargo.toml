@@ -11,6 +11,8 @@ path = "src/main.rs"
 [features]
 # eBPF capture backends (Linux; needs nightly + bpf-linker to build).
 ebpf = ["webfilter-core/ebpf"]
+# WinDivert host-capture backend (Windows; see docs/building.md).
+windivert = ["webfilter-core/windivert"]
 
 [dependencies]
 anyhow = "1.0.105"

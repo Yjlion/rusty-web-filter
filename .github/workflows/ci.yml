@@ -65,7 +65,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y musl-tools
       - if: contains(matrix.target, 'linux')
         uses: ./.github/actions/bpf-toolchain
-      - run: cargo build --release --locked -p webfilter --target ${{ matrix.target }} ${{ contains(matrix.target, 'linux') && '--features ebpf' || '' }}
+      - if: contains(matrix.target, 'windows')
+        uses: ./.github/actions/windivert
+      - run: cargo build --release --locked -p webfilter --target ${{ matrix.target }} ${{ contains(matrix.target, 'linux') && '--features ebpf' || '' }} ${{ contains(matrix.target, 'windows') && '--features windivert' || '' }}
       - uses: actions/upload-artifact@v4
         with:
           name: webfilter-${{ matrix.target }}

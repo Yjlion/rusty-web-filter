@@ -7,7 +7,30 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 
 ## [Unreleased]
 
+### Added
+- Windows TUN capture manages its routes (`auto_routes`): two half-default
+  routes into the TUN and bypass routes via the physical gateway, without
+  touching the default route. The filter's own connections are pinned to
+  the physical interface (`interface_name`, or automatically the default
+  route's, followed when it changes). `dns_servers` are set on the adapter
+  (default: an address inside the TUN, answered by the filter).
+- `tun2socks.leak_guard` (default on, Windows): WFP filters block DNS and
+  QUIC that would leave outside the TUN for every program but the filter.
+- Windows host capture (`host_capture.backend: "windivert"`, the default
+  on Windows): this machine's web traffic is reflected into the filter by
+  WinDivert, without a TUN device. `drop_quic` is enforced with WFP. Built
+  with `--features windivert`; the Windows release binary includes it.
+- `webfilter tun cleanup` removes Windows routes left by a killed process.
+
+### Fixed
+- Turning TUN capture off closes the device: it stayed open until exit
+  (the Windows adapter remained; Linux removed the link during route teardown).
+- Settings and policy files saved with a UTF-8 byte order mark (Notepad,
+  Windows PowerShell) load.
+
 ### Changed
+- On Windows, capture reports missing elevation instead of assuming
+  Administrator.
 - CI: the macOS build runs in its own workflow and no longer fails CI when
   no macOS runner is available.
 

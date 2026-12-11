@@ -135,7 +135,47 @@ end), and changes forwarding sysctls while a mode runs. Host-capture and
 TUN modes capture the whole machine's web traffic while they run. Do not
 use it on a workstation.
 
-## 5. Why not Docker
+## 5. Windows
+
+```powershell
+cargo build -p webfilter --features windivert   # WINDIVERT_PATH set, see Building
+pwsh tests/windows/run.ps1 -Exe target\debug\webfilter.exe [-Modes tun,windivert]
+```
+
+Run it as Administrator on a disposable Windows machine with Internet
+access: while a mode runs, the machine's web traffic goes through the
+filter, and its CA is in the machine's root store until the script ends.
+For each mode it checks that a blocked site gets the block page over HTTP
+and HTTPS and that an allowed one loads through the MITM (so the filter's
+own connections do not loop). It also checks the routes or the WinDivert
+driver and the WFP filters. Then it turns capture off through the API,
+starts again, kills the process and runs the CLI cleanup, and checks
+each time that no route, adapter or WFP filter is left and that traffic
+goes direct. The `Windows capture` workflow
+(`.github/workflows/windows.yml`) runs it on GitHub's `windows-latest`
+runner. Logs are in `tests/windows/logs/`.
+
+### In a local VM
+
+```bash
+tests/windows/vm.sh                         # cross-build, install once, test
+WEBFILTER_EXE=path/webfilter.exe tests/windows/vm.sh   # test a given build
+```
+
+`vm.sh` runs the same script in a Windows Server 2022 VM under QEMU/KVM
+on a Linux host (Docker and `/dev/kvm`). It cross-builds `webfilter.exe`
+for `x86_64-pc-windows-gnu` in the development container and fetches the
+pinned WinDivert release. The first run downloads the Server 2022
+Evaluation ISO (about 5 GB), accepts its licence and installs it unattended
+(`tests/windows/vm/autounattend.xml`, Server Core, about 20 minutes) into
+`tests/windows/.cache/win2022.qcow2`. After that you may delete the ISO.
+Each run boots a throwaway overlay of that image, so it starts from a clean
+Windows. The binary, `wintun.dll` and `WinDivert.dll` go in on a CD. The
+results, with the filter's logs, come back over the serial port into
+`tests/windows/.out/<time>/serial.log`. A run takes about five minutes.
+The first run needs about 15 GB of disk.
+
+## 6. Why not Docker
 
 Containers share the host's kernel, so a capture test in one would:
 

@@ -12,6 +12,10 @@ path = "src/lib.rs"
 # eBPF capture backends (Linux). Needs nightly + rust-src and bpf-linker at
 # build time; see docs/building.md.
 ebpf = ["dep:aya", "dep:webfilter-ebpf-common", "dep:aya-build"]
+# WinDivert host-capture backend (Windows). The release build compiles the
+# WinDivert library in (WINDIVERT_STATIC=1) and embeds WinDivert64.sys from
+# WINDIVERT_PATH; see docs/building.md.
+windivert = ["dep:windivert-sys", "dep:windows"]
 
 [build-dependencies]
 aya-build = { version = "0.2.1", optional = true }
@@ -94,6 +98,21 @@ tempfile = "3.27.0"
 nfq = "0.2.6"
 aya = { version = "0.16.0", optional = true, default-features = false }
 webfilter-ebpf-common = { path = "../ebpf-common", features = ["user"], optional = true }
+
+[target.'cfg(windows)'.dependencies]
+wfp = "0.3.0"
+windivert-sys = { version = "0.10.0", optional = true }
+# Only for the HANDLE/BOOL types of windivert-sys' signatures.
+windows = { version = "0.48.0", optional = true, default-features = false, features = ["Win32_Foundation"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_NetworkManagement_WindowsFilteringPlatform",
+    "Win32_Security",
+    "Win32_System_Threading",
+] }
 
 # wintun.dll is embedded and loaded from memory: Windows (MSVC) release
 # builds stay one file too. GNU builds look for wintun.dll beside the exe.

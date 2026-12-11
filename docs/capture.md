@@ -12,7 +12,7 @@ These modes filter traffic without setting a proxy on each client.
 {:toc}
 
 All modes need elevated privileges: root or `CAP_NET_ADMIN` on Linux, and
-Administrator on Windows. The eBPF backends also need `CAP_BPF` and
+Administrator (or the Windows service) on Windows. The eBPF backends also need `CAP_BPF` and
 `CAP_SYS_ADMIN`. Under systemd, install the capability drop-in with
 `packaging/install.sh <binary> --capture`, or copy `packaging/capture.conf`
 to `/etc/systemd/system/webfilter.service.d/`.
@@ -25,18 +25,21 @@ restarting. How to try them on a disposable machine is in
 
 | | Scope | How flows reach the proxy | Kernel-level decisions | Needs |
 |---|---|---|---|---|
-| [TUN](#tun-capture-this-machines-own-traffic) | this host | virtual device, TCP/IP stack in the process | none | Linux or Windows |
+| [TUN](#tun-capture-this-machines-own-traffic) | this host | virtual device, TCP/IP stack in the process | none (Windows: WFP leak guard) | Linux or Windows |
 | [Host, `pbr`](#host-capture-this-host-without-a-tun-device) | this host | nft `meta mark` + `ip rule`, TPROXY | none | `nft`, kernel `nft_tproxy` |
 | [Host, `nfqueue`](#nfqueue-per-flow-decisions) | this host | NFQUEUE verdict, then REDIRECT | pass or reject known names at SYN | `nft`, `nfnetlink_queue` |
 | [Host, `ebpf`](#ebpf) | this host | cgroup `connect()` hook rewrites the destination | QUIC drop | cgroup v2, `CAP_BPF`, `--features ebpf` build |
+| [Host, `windivert`](#windows-windivert) | this host (Windows) | WinDivert reflects packets into the proxy | QUIC drop and listener permit (WFP) | Administrator, `--features windivert` build |
 | [Gateway, `nftables`](#gateway-mode-a-whole-lan) | LAN | nft REDIRECT (DNAT) | none | `nft` |
 | [Gateway, `pbr`](#gateway-backends) | LAN | nft TPROXY + `ip rule` (no NAT) | none | `nft`, `nft_tproxy` |
 | [Gateway, `nfqueue`](#nfqueue-per-flow-decisions) | LAN | NFQUEUE verdict, then REDIRECT | pass or reject known names at SYN | `nft`, `nfnetlink_queue` |
 | [Gateway, `ebpf`](#ebpf) | LAN | TC classifier + `bpf_sk_assign` | QUIC drop | kernel 6.6+ preferred, `CAP_BPF`, `--features ebpf` build |
 | [Upstream PBR](#upstream-router-policy-routing) | part of a LAN | the main router sends chosen clients here | as the gateway backend | a router with policy routing |
 
-- **TUN** is the only option on Windows, and the most portable. Every TCP
-  packet crosses userspace.
+- **TUN** is the most portable. Every TCP packet crosses userspace. On
+  Windows it is the only option that captures every port.
+- **`windivert`** (Windows) captures only the intercepted ports and leaves
+  every other packet alone, without a virtual adapter.
 - **`pbr`** keeps packets in the kernel until the proxy accepts them, with
   no NAT: the proxy sees the original destination as its local address.
 - **`nfqueue`** asks the filter about the first packet of each flow. Names
@@ -76,20 +79,41 @@ for compatibility with older configs.
 | `auto_routes` | Linux: manage routes automatically (see below). On other platforms, add routes to the device yourself |
 | `bypass_cidrs` | Destinations that never enter the TUN (the LAN by default) |
 | `ipv6` | Capture IPv6 as well. If the host has IPv6 disabled, IPv4 is still captured |
-| `dns_servers` | Windows only: DNS servers set on the adapter |
-| `interface_name` | Windows: the adapter name |
+| `dns_servers` | Windows only: DNS servers set on the adapter (default: `tun_gateway` if it differs from `tun_address`, else the address after `tun_address`) |
+| `interface_name` | Windows: the physical interface the filter's own connections use (default: the one of the default route) |
+| `leak_guard` | Windows: block DNS and QUIC outside the TUN (default on) |
 
 On **Linux**, routing uses a private table (`8888`) and an fwmark
 (`0x5745`). The filter's own outbound sockets carry the mark, so they bypass
 the TUN and can't loop. The main routing table is never touched.
 
-On **Windows**, the WinTun driver is embedded in the binary.
+On **Windows**, the WinTun driver is embedded in the binary. With
+`auto_routes`:
+
+- `0.0.0.0/1` and `128.0.0.0/1` (and `::/1`, `8000::/1` with `ipv6`) send
+  everything into the TUN. The default route is never edited, and every
+  route has metric `5745`, which `webfilter tun cleanup` uses to find
+  leftovers.
+- Each `bypass_cidrs` entry gets a route via the physical gateway.
+  Loopback, link-local and multicast entries need none.
+- The filter's own sockets are pinned to the physical interface
+  (`IP_UNICAST_IF`), so they leave directly instead of looping into the
+  TUN. The interface is re-checked every 5 seconds and followed when the
+  default route moves (Wi-Fi to Ethernet, for example).
+- The adapter gets interface metric 1 and `dns_servers`. DNS sent into the
+  TUN is answered by the filter with the client's policy.
+
+Windows asks every adapter's DNS servers at once, and on-link routes reach
+a LAN resolver without the TUN. The **leak guard** closes both: WFP filters
+in a dynamic session block UDP/TCP 53 and UDP 443/853 leaving by any other
+interface, for every program except `webfilter.exe` and loopback. The
+filters disappear with the process, so a crash never blocks DNS.
 
 ## Host capture: this host without a TUN device
 
-Linux only. Captures this machine's own connections to the intercepted
-ports and hands them to the proxy, leaving every other packet alone. It
-cannot be enabled together with TUN capture.
+Linux and Windows. Captures this machine's own connections to the
+intercepted ports and hands them to the proxy, leaving every other packet
+alone. It cannot be enabled together with TUN capture.
 
 ```json
 "host_capture": {
@@ -105,10 +129,10 @@ cannot be enabled together with TUN capture.
 
 | Key | |
 |---|---|
-| `backend` | `pbr` (default), `nfqueue` or `ebpf` |
+| `backend` | Linux: `pbr` (default), `nfqueue` or `ebpf`. Windows: `windivert` (default) |
 | `intercept_ports` | TCP destination ports to capture |
 | `bypass_cidrs` | Destinations that are never captured |
-| `exempt_uids` | Local users whose traffic is never captured (for example a backup agent) |
+| `exempt_uids` | Linux: local users whose traffic is never captured (for example a backup agent) |
 | `drop_quic` | Drop outgoing UDP/443 and UDP/853 so browsers fall back to TCP |
 | `nfqueue` | Options of the `nfqueue` backend (below) |
 
@@ -128,9 +152,40 @@ never captured.
   map, which the proxy reads back; a `sockops` program records the local
   port. QUIC is dropped by a `cgroup_skb/egress` program.
 
+### Windows: WinDivert
+
+The `windivert` backend opens a [WinDivert](https://reqrypt.org/windivert.html)
+handle for outbound TCP to `intercept_ports` (minus `bypass_cidrs` and
+loopback). The first SYN of a connection, `local:port → server:443`, is
+rewritten to `server:port → local:listener` and injected as if received,
+so the proxy's transparent listener accepts it. The proxy's answers are
+rewritten back. The flow table, keyed by the server address and client
+port, gives the proxy the original destination. Connections open before
+capture started keep going direct. Policies see the client as this host
+(`127.0.0.1`), as with TUN capture.
+
+- The filter's own upstream sockets are bound before they connect, and
+  their ports are passed while the connection is made, so they never loop.
+- `drop_quic` installs WFP filters blocking UDP 443/853 for every program
+  but the filter.
+- A reflected connection reaches the listener as an inbound connection
+  from the server's address, which Windows Firewall would refuse. A WFP
+  permit for TCP to the listener's port, which the firewall cannot
+  override, lets it in. Anything else that connects to that port has no
+  flow and is closed.
+- Every packet of a captured flow crosses userspace twice, so heavy
+  downloads cost more CPU than with TUN.
+- WinDivert handles and WFP filters close with the process. A crash
+  leaves nothing behind: traffic goes direct again.
+- Needs a build with `--features windivert` (the Windows release has it)
+  and Administrator. The signed driver `WinDivert64.sys` is written next to
+  `webfilter.exe` on first use. Secure Boot policies that block third-party
+  drivers make it fail with "the driver signature was rejected".
+
 ## Gateway mode: a whole LAN
 
-Linux only. Turns the host into a filtering router. Point clients' default
+Linux only (on Windows, use host or TUN capture on each machine). Turns
+the host into a filtering router. Point clients' default
 gateway (or the DHCP router option) at this machine. Ports `80` and `443`
 are sent into a transparent listener; source addresses are kept, so
 per-device policies still apply.
@@ -237,7 +292,9 @@ webfilter gateway status        # also: /api/gateway/status
 ```
 
 The status commands also print the nftables ruleset that would be
-installed. A clean shutdown removes everything. If the process was killed,
-run `webfilter tun cleanup`, `webfilter host-capture cleanup` or
-`webfilter gateway cleanup` to remove leftover routes, rules, devices,
-tables and eBPF programs.
+installed (on Windows: the WinDivert filter). A clean shutdown removes
+everything. If the process was killed, run `webfilter tun cleanup`,
+`webfilter host-capture cleanup` or `webfilter gateway cleanup` to remove
+leftover routes, rules, devices, tables and eBPF programs. On Windows only
+bypass routes can be left over; WFP filters and WinDivert handles die with
+the process.
