@@ -187,6 +187,13 @@ function Mode-Tun {
     if ((Get-NetRoute -DestinationPrefix "0.0.0.0/0" | Where-Object { $_.RouteMetric -eq 5745 }).Count -eq 0) { Ok "default route untouched" } else { Bad "default route untouched" "" }
     $w = Wfp-Filters
     if ($w -gt 0) { Ok "WFP leak guard ($w filters)" } else { Bad "WFP leak guard" "no webfilter filters" }
+    # Windows' DNS client takes a moment to use the adapter's server.
+    $t0 = Get-Date; $res = $null
+    for ($i = 0; $i -lt 30 -and -not $res; $i++) {
+        $res = Resolve-DnsName example.org -Type A -DnsOnly -QuickTimeout -ErrorAction SilentlyContinue
+        if (-not $res) { Clear-DnsClientCache; Start-Sleep -Milliseconds 500 }
+    }
+    if ($res) { Ok "DNS through the TUN ($([int]((Get-Date) - $t0).TotalMilliseconds) ms)" } else { Bad "DNS through the TUN" "no answer for example.org in 15 s" }
     Expect-Filtered "/api/tun2socks/status"
     Lifecycle "tun2socks" "/api/tun2socks/status" "tun"
 }
