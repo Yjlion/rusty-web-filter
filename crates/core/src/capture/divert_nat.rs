@@ -165,6 +165,10 @@ impl Nat {
         Nat { proxy_port, ports: ports.to_vec(), bypass: bypass.to_vec(), flows: HashMap::new(), last_sweep: Instant::now() }
     }
 
+    pub fn proxy_port(&self) -> u16 {
+        self.proxy_port
+    }
+
     pub fn len(&self) -> usize {
         self.flows.len()
     }

@@ -237,6 +237,8 @@ function Mode-Windivert {
         $o = Fetch "http://example.org/"
         Write-Host "  info  firewall off: $(if ($o.Contains('Access Blocked')) { 'filtered' } else { $o.Trim() })"
         Set-NetFirewallProfile -All -Enabled True
+        Write-Host "  info  excluded TCP ports: $((& netsh int ipv4 show excludedportrange protocol=tcp | Select-String '^\s*\d') -join '; ')"
+        Get-NetIPInterface -AddressFamily IPv4 | ForEach-Object { Write-Host "  info  if $($_.ifIndex) $($_.InterfaceAlias): forwarding=$($_.Forwarding) weakhost=$($_.WeakHostReceive)/$($_.WeakHostSend)" }
     }
     Get-NetFirewallProfile | ForEach-Object { Write-Host "  info  firewall $($_.Name): $($_.Enabled) in=$($_.DefaultInboundAction)" }
     $st = Status "/api/host-capture/status"

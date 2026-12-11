@@ -238,8 +238,10 @@ mod imp {
 
     fn run(h: &Handle, nat: &Mutex<Nat>, c: &Counters) {
         let mut buf = vec![0u8; sys::WINDIVERT_MTU_MAX as usize];
-        // Debug: the first reflections, as received and as re-injected.
-        let mut traced = 0u32;
+        // Debug: the first reflections, as received and as re-injected; the
+        // proxy's own packets (SYN-ACK, data) have their own budget.
+        let (mut traced_in, mut traced_out) = (0u32, 0u32);
+        let proxy_port = nat.lock().proxy_port();
         loop {
             let mut addr = sys::address::WINDIVERT_ADDRESS::default();
             let mut len = 0u32;
@@ -256,8 +258,9 @@ mod imp {
             }
             let p = &mut buf[..len as usize];
             let now = Instant::now();
-            let trace = traced < 40 && tracing::enabled!(tracing::Level::DEBUG);
-            let seen = if trace { parse(p) } else { None };
+            let seen = if tracing::enabled!(tracing::Level::DEBUG) { parse(p) } else { None };
+            let from_proxy = seen.as_ref().is_some_and(|a| a.src.port() == proxy_port);
+            let trace = seen.is_some() && if from_proxy { traced_out < 40 } else { traced_in < 12 };
             let verdict = {
                 let mut n = nat.lock();
                 let before = n.len();
@@ -275,10 +278,14 @@ mod imp {
                 unsafe {
                     let _ = sys::WinDivertHelperCalcChecksums(p.as_mut_ptr().cast(), len, &mut addr, sys::ChecksumFlags::new());
                 }
-                if let (Some(a), Some(b)) = (seen, parse(p).filter(|_| trace)) {
-                    traced += 1;
+                if let (Some(a), Some(b)) = (seen.as_ref(), parse(p).filter(|_| trace)) {
+                    if from_proxy {
+                        traced_out += 1;
+                    } else {
+                        traced_in += 1;
+                    }
                     tracing::debug!(
-                        "windivert: {} -> {} flags {:#04x} reflected as {} -> {}",
+                        "windivert: {} -> {} flags {:#04x} reflected as {} -> {} ({addr:?})",
                         a.src,
                         a.dst,
                         a.flags,
@@ -288,6 +295,10 @@ mod imp {
                 }
             } else {
                 c.passed.fetch_add(1, Ordering::Relaxed);
+                if let Some(a) = seen.as_ref().filter(|_| trace) {
+                    traced_out += 1;
+                    tracing::debug!("windivert: {} -> {} flags {:#04x} passed", a.src, a.dst, a.flags);
+                }
             }
             let sent = unsafe { sys::WinDivertSend(h.0, p.as_ptr().cast(), len, std::ptr::null_mut(), &addr).as_bool() };
             if !sent {
