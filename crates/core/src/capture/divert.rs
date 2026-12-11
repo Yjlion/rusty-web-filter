@@ -93,28 +93,18 @@ mod imp {
             .then(|| format!("{SYS_NAME} is missing: put it next to the executable ({})", path.display()))
     }
 
-    #[cfg(windivert_static)]
-    unsafe extern "system" {
-        /// The DLL entry of the WinDivert library. Linked statically, no
-        /// loader calls it, and its TLS index (for the per-thread I/O
-        /// event) would stay 0: a slot that may belong to someone else.
-        fn WinDivertDllEntry(module: *mut std::ffi::c_void, reason: u32, reserved: *mut std::ffi::c_void) -> i32;
-    }
-
-    /// Run the library's process attach once (static builds only; the
-    /// DLL's own entry point does it otherwise).
+    /// Load WinDivert.dll before the first call into it. Release (MSVC)
+    /// builds delay-load it, and a call that cannot resolve would crash
+    /// the process instead of failing.
     fn init_library() -> Result<(), String> {
-        #[cfg(windivert_static)]
-        {
-            static INIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            const DLL_PROCESS_ATTACH: u32 = 1;
-            // A null module makes it find the driver next to the exe.
-            let ok = *INIT.get_or_init(|| unsafe {
-                WinDivertDllEntry(std::ptr::null_mut(), DLL_PROCESS_ATTACH, std::ptr::null_mut()) != 0
-            });
-            if !ok {
-                return Err("WinDivert: library initialisation failed".into());
-            }
+        static LOADED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let ok = *LOADED.get_or_init(|| {
+            let name: Vec<u16> = "WinDivert.dll".encode_utf16().chain(Some(0)).collect();
+            // SAFETY: a NUL-terminated name; the module stays loaded.
+            !unsafe { windows_sys::Win32::System::LibraryLoader::LoadLibraryW(name.as_ptr()) }.is_null()
+        });
+        if !ok {
+            return Err("WinDivert: WinDivert.dll not found: put it next to webfilter.exe".into());
         }
         Ok(())
     }

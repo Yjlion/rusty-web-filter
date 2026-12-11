@@ -19,7 +19,8 @@ as its GitHub release notes; see [docs/releasing.md](docs/releasing.md).
 - Windows host capture (`host_capture.backend: "windivert"`, the default
   on Windows): this machine's web traffic is reflected into the filter by
   WinDivert, without a TUN device. `drop_quic` is enforced with WFP. Built
-  with `--features windivert`; the Windows release binary includes it.
+  with `--features windivert`; the Windows release has it, with
+  `WinDivert.dll` next to `webfilter.exe` in the archive.
 - `webfilter tun cleanup` removes Windows routes left by a killed process.
 
 ### Fixed

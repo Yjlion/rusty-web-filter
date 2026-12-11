@@ -12,9 +12,8 @@ path = "src/lib.rs"
 # eBPF capture backends (Linux). Needs nightly + rust-src and bpf-linker at
 # build time; see docs/building.md.
 ebpf = ["dep:aya", "dep:webfilter-ebpf-common", "dep:aya-build"]
-# WinDivert host-capture backend (Windows). The release build compiles the
-# WinDivert library in (WINDIVERT_STATIC=1) and embeds WinDivert64.sys from
-# WINDIVERT_PATH; see docs/building.md.
+# WinDivert host-capture backend (Windows). Links WinDivert.dll and embeds
+# WinDivert64.sys, both from WINDIVERT_PATH; see docs/building.md.
 windivert = ["dep:windivert-sys", "dep:windows"]
 
 [build-dependencies]
@@ -111,6 +110,7 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_NetworkManagement_Ndis",
     "Win32_NetworkManagement_WindowsFilteringPlatform",
     "Win32_Security",
+    "Win32_System_LibraryLoader",
     "Win32_System_Threading",
 ] }
 

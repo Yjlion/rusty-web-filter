@@ -68,6 +68,9 @@ jobs:
       - if: contains(matrix.target, 'windows')
         uses: ./.github/actions/windivert
       - run: cargo build --release --locked -p webfilter --target ${{ matrix.target }} ${{ contains(matrix.target, 'linux') && '--features ebpf' || '' }} ${{ contains(matrix.target, 'windows') && '--features windivert' || '' }}
+      # The binary must at least start (a build that links is not enough).
+      - run: target/${{ matrix.target }}/release/${{ matrix.exe }} --version
+        shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: webfilter-${{ matrix.target }}

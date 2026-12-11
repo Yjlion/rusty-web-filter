@@ -71,20 +71,22 @@ official release:
 Invoke-WebRequest https://github.com/basil00/WinDivert/releases/download/v2.2.2/WinDivert-2.2.2-A.zip -OutFile WinDivert.zip
 Expand-Archive WinDivert.zip .
 $env:WINDIVERT_PATH = "$PWD\WinDivert-2.2.2-A\x64"
-$env:WINDIVERT_STATIC = "1"
 cargo build --release -p webfilter --features windivert
+Copy-Item "$env:WINDIVERT_PATH\WinDivert.dll" target\release\
 ```
 
-- `WINDIVERT_STATIC=1` compiles the WinDivert library into the binary (no
-  `WinDivert.dll`). Without it, `WinDivert.dll` from `WINDIVERT_PATH` is
-  linked and must sit beside the exe.
+- `WinDivert.dll` from `WINDIVERT_PATH` is linked and goes beside the exe.
+  MSVC builds delay-load it, so the filter also starts without it; only
+  the `windivert` backend then reports it missing. `WINDIVERT_STATIC`
+  (windivert-sys compiling the library in) is refused: WinDivert's own
+  `memcpy`/`memset` would replace the C runtime's and crash the process.
 - `crates/core/build.rs` embeds `WINDIVERT_PATH\WinDivert64.sys`. At
   start-up the filter writes it next to the executable, which is where
   WinDivert loads the driver from. If it was not embedded, copy it there
   yourself.
 
 The Windows release binary is built this way, and its archive carries
-WinDivert's licence (LGPLv3, or GPLv2 at your option; the Rust bindings
+`WinDivert.dll` and WinDivert's licence (LGPLv3, or GPLv2 at your option; the Rust bindings
 are LGPL-3.0-or-later). The development container can type-check the
 Windows code with the GNU target; set `WINDIVERT_PATH` to any directory
 that holds the three files from the `x64` folder:
