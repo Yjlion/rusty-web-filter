@@ -24,8 +24,9 @@ embedded classifiers, SQLite logs and a browser management UI.
   tun2socks); on Linux, host capture without a TUN device and a gateway mode
   for LAN clients, each with policy routing (TPROXY), NFQUEUE per-flow
   steering or eBPF backends (gateway also nftables REDIRECT), including
-  upstream-router policy routing; IPv4 and IPv6. Tested against a real
-  kernel in QEMU.
+  upstream-router policy routing; on Windows, TUN capture with managed
+  routes and a WFP leak guard, and host capture with WinDivert; IPv4 and
+  IPv6. Tested against a real kernel in QEMU and on a Windows runner.
 - Management UI: policy editor, logs/analytics, PAC/WPAD, tools (page
   scanner, DoH lookup, policy simulator, neighbor scan), CA import/export,
   backup/restore, `/metrics` and `/health`.
@@ -110,7 +111,8 @@ TUN capture, host capture and gateway mode are described, with a
 comparison of the Linux backends, in [docs/capture.md](docs/capture.md);
 how to test them in a VM is in
 [docs/testing-capture.md](docs/testing-capture.md).
-All need root or `CAP_NET_ADMIN` (eBPF also `CAP_BPF` and `CAP_SYS_ADMIN`). For systemd, install
+All need root or `CAP_NET_ADMIN` (eBPF also `CAP_BPF` and `CAP_SYS_ADMIN`),
+or Administrator on Windows. For systemd, install
 `packaging/capture.conf` as a drop-in (`packaging/install.sh <binary>
 --capture` does this). TUN capture uses a private routing table (8888) and
 an fwmark (0x5745) on the engine's own sockets, so it never edits the main
@@ -118,7 +120,9 @@ table and cannot loop; `webfilter tun cleanup` removes everything if a
 process was killed, as do `webfilter host-capture cleanup` and
 `webfilter gateway cleanup` for the other modes. The nftables backends each
 install one table (`inet webfilter`, `webfilter_pbr`, `webfilter_nfq`) and
-the sysctls changed are restored on stop.
+the sysctls changed are restored on stop. On Windows, TUN capture adds
+half-default routes and pins the engine's sockets to the physical
+interface, and WFP filters and WinDivert handles close with the process.
 
 ## Size and footprint
 
@@ -136,7 +140,8 @@ cargo clippy --workspace --all-targets
 Release builds: `x86_64-unknown-linux-musl` / `aarch64-unknown-linux-musl`
 give fully static binaries; Windows release builds should use the MSVC
 target, which embeds `wintun.dll` (GNU builds need `wintun.dll` beside the
-exe). `.github/workflows/ci.yml` builds all of them. Releases are cut with
+exe), with `--features windivert` for WinDivert host capture
+([docs/building.md](docs/building.md)). `.github/workflows/ci.yml` builds all of them. Releases are cut with
 `scripts/release.sh` and published by `.github/workflows/release.yml` (archives,
 `SHA256SUMS`, notes from [CHANGELOG.md](CHANGELOG.md)); see
 [docs/releasing.md](docs/releasing.md).

@@ -23,6 +23,8 @@ fn default_listen() -> Vec<String> {
 pub struct TunConfig {
     pub enabled: bool,
     pub device_name: String,
+    /// Windows: the physical interface the filter's own connections leave
+    /// by (empty = the interface of the best default route).
     pub interface_name: String,
     pub tun_address: String,
     pub tun_gateway: String,
@@ -33,6 +35,9 @@ pub struct TunConfig {
     pub bypass_cidrs: Vec<String>,
     /// Also capture IPv6 (the in-process stack handles both families).
     pub ipv6: bool,
+    /// Windows: block DNS and QUIC that would leave outside the TUN (for
+    /// every program but the filter), so nothing resolves around it.
+    pub leak_guard: bool,
 }
 
 fn default_tun_bypass() -> Vec<String> {
@@ -52,6 +57,7 @@ impl Default for TunConfig {
             auto_routes: true,
             bypass_cidrs: default_tun_bypass(),
             ipv6: true,
+            leak_guard: true,
         }
     }
 }
@@ -79,6 +85,7 @@ impl<'de> Deserialize<'de> for TunConfig {
             #[serde(deserialize_with = "null_default")]
             bypass_cidrs: Vec<String>,
             ipv6: bool,
+            leak_guard: bool,
         }
         impl Default for Raw {
             fn default() -> Self {
@@ -94,6 +101,7 @@ impl<'de> Deserialize<'de> for TunConfig {
                     auto_routes: t.auto_routes,
                     bypass_cidrs: t.bypass_cidrs,
                     ipv6: t.ipv6,
+                    leak_guard: t.leak_guard,
                 }
             }
         }
@@ -113,19 +121,36 @@ impl<'de> Deserialize<'de> for TunConfig {
             auto_routes: r.auto_routes,
             bypass_cidrs: if bypass.is_empty() { default_tun_bypass() } else { bypass },
             ipv6: r.ipv6,
+            leak_guard: r.leak_guard,
         })
     }
 }
 
 // ---------------------------------------------------------------- Gateway
 
-/// Linux capture backends (`gateway.backend`, `host_capture.backend`).
+/// Capture backends (`gateway.backend`, `host_capture.backend`). All are
+/// Linux backends except `windivert`, which is Windows-only.
 pub const BACKEND_NFTABLES: &str = "nftables";
 pub const BACKEND_PBR: &str = "pbr";
 pub const BACKEND_NFQUEUE: &str = "nfqueue";
 pub const BACKEND_EBPF: &str = "ebpf";
+pub const BACKEND_WINDIVERT: &str = "windivert";
 pub const GATEWAY_BACKENDS: &[&str] = &[BACKEND_NFTABLES, BACKEND_PBR, BACKEND_NFQUEUE, BACKEND_EBPF];
-pub const HOST_BACKENDS: &[&str] = &[BACKEND_PBR, BACKEND_NFQUEUE, BACKEND_EBPF];
+pub const HOST_BACKENDS: &[&str] = &[BACKEND_PBR, BACKEND_NFQUEUE, BACKEND_EBPF, BACKEND_WINDIVERT];
+
+/// Host-capture backends that run on `os` (`std::env::consts::OS`).
+pub fn host_backends_for(os: &str) -> &'static [&'static str] {
+    match os {
+        "windows" => &[BACKEND_WINDIVERT],
+        "linux" => &[BACKEND_PBR, BACKEND_NFQUEUE, BACKEND_EBPF],
+        _ => &[],
+    }
+}
+
+/// The host-capture backend used when none is configured.
+pub fn default_host_backend() -> &'static str {
+    if cfg!(windows) { BACKEND_WINDIVERT } else { BACKEND_PBR }
+}
 
 fn backend_or(v: &str, def: &str) -> String {
     let v = v.trim().to_ascii_lowercase();
@@ -192,7 +217,7 @@ impl Default for HostCaptureConfig {
     fn default() -> Self {
         HostCaptureConfig {
             enabled: false,
-            backend: BACKEND_PBR.into(),
+            backend: default_host_backend().into(),
             intercept_ports: vec![80, 443],
             bypass_cidrs: default_host_bypass(),
             exempt_uids: vec![],
@@ -240,7 +265,7 @@ impl<'de> Deserialize<'de> for HostCaptureConfig {
         uids.dedup();
         Ok(HostCaptureConfig {
             enabled: r.enabled,
-            backend: backend_or(&r.backend, BACKEND_PBR),
+            backend: backend_or(&r.backend, default_host_backend()),
             intercept_ports: if r.intercept_ports.is_empty() { vec![80, 443] } else { r.intercept_ports },
             // An explicit empty list means "bypass nothing"; missing/null
             // takes the default.
@@ -615,7 +640,7 @@ impl<'de> Deserialize<'de> for GlobalSettings {
 
 impl GlobalSettings {
     pub fn from_json(data: &[u8]) -> serde_json::Result<GlobalSettings> {
-        serde_json::from_slice(data)
+        serde_json::from_slice(super::de::strip_bom(data))
     }
 
     pub fn to_json_pretty(&self) -> String {

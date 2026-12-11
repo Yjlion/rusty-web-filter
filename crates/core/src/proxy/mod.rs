@@ -13,7 +13,6 @@ pub mod redirected;
 pub mod rewind;
 pub mod sniff;
 pub mod socks;
-#[cfg(any(target_os = "linux", target_os = "android"))]
 pub mod transparent;
 pub mod upstream;
 

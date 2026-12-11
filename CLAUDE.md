@@ -21,6 +21,7 @@ docker/dev.sh cargo test --workspace              # unit + e2e tests (tests/ spi
 docker/dev.sh cargo build --release -p webfilter  # fat LTO: slow, only for shipping
 tests/squid/run.sh                                # ICAP behind real Squid, all example setups
 tests/qemu/run.sh [MODE...]                       # every capture backend in a QEMU VM (KVM)
+tests/windows/vm.sh                               # Windows TUN + WinDivert in a Server 2022 VM (KVM)
 docker/dev.sh cargo clippy --workspace --all-targets --features webfilter/ebpf -- -D warnings
 ```
 

@@ -83,22 +83,27 @@ pub fn start(engine: Arc<Engine>, s: &TunSettings) -> Result<(String, tokio::tas
     let name = dev.name().unwrap_or_else(|_| s.name.clone());
     let (in_tx, in_rx) = mpsc::channel::<Vec<u8>>(1024);
     let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    let own_net = (s.address, s.prefix);
     let task = tokio::spawn(async move {
         let d1 = dev.clone();
-        let reader = tokio::spawn(async move {
+        // Aborted with this task (stop_tun aborts it): they hold the device,
+        // which must close so the adapter goes away.
+        let mut io = AbortOnDrop(Vec::new());
+        io.0.push(tokio::spawn(async move {
             let mut buf = vec![0u8; 65536];
             while let Ok(n) = d1.recv(&mut buf).await {
                 if in_tx.send(buf[..n].to_vec()).await.is_err() {
                     break;
                 }
             }
-        });
+        }));
         let d2 = dev.clone();
-        let writer = tokio::spawn(async move {
+        io.0.push(tokio::spawn(async move {
             while let Some(p) = out_rx.recv().await {
                 let _ = d2.send(&p).await;
             }
-        });
+        }));
+        drop(dev);
         let mut cfg = ipstack::IpStackConfig::default();
         cfg.mtu_unchecked(MTU);
         let mut stack = ipstack::IpStack::new(cfg, PacketIo { rx: in_rx, tx: out_tx, pending: None });
@@ -121,18 +126,47 @@ pub fn start(engine: Arc<Engine>, s: &TunSettings) -> Result<(String, tokio::tas
                     });
                 }
                 ipstack::IpStackStream::Udp(udp) => {
-                    tokio::spawn(serve_udp(engine, udp));
+                    tokio::spawn(serve_udp(engine, udp, own_net));
                 }
                 _ => {}
             }
         }
-        reader.abort();
-        writer.abort();
+        drop(io);
     });
     Ok((name, task))
 }
 
-async fn serve_udp(engine: Arc<Engine>, mut udp: ipstack::IpStackUdpStream) {
+struct AbortOnDrop(Vec<tokio::task::JoinHandle<()>>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for t in &self.0 {
+            t.abort();
+        }
+    }
+}
+
+/// A DNS query to an address inside the TUN's own subnet (the adapter's
+/// DNS server on Windows) has no real server behind it: send it to the
+/// system's nameservers instead, in turn.
+fn dns_targets(dst: SocketAddr, own_net: (Ipv4Addr, u8)) -> Vec<SocketAddr> {
+    let inside = match dst.ip() {
+        IpAddr::V4(ip) => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(own_net.1.min(32))).unwrap_or(0);
+            u32::from(ip) & mask == u32::from(own_net.0) & mask
+        }
+        IpAddr::V6(ip) => ip.segments()[..4] == TUN_V6.segments()[..4],
+    };
+    if inside {
+        let mut v = crate::proxy::upstream::system_nameservers();
+        v.truncate(3);
+        v
+    } else {
+        vec![dst]
+    }
+}
+
+async fn serve_udp(engine: Arc<Engine>, mut udp: ipstack::IpStackUdpStream, own_net: (Ipv4Addr, u8)) {
     let dst = udp.peer_addr();
     let mut buf = vec![0u8; 65535];
     let Ok(Ok(n)) = tokio::time::timeout(std::time::Duration::from_secs(30), udp.read(&mut buf)).await else { return };
@@ -140,9 +174,18 @@ async fn serve_udp(engine: Arc<Engine>, mut udp: ipstack::IpStackUdpStream) {
     match udp_verdict(dst.port(), &first) {
         UdpVerdict::Drop => {}
         UdpVerdict::ResolveDns => {
+            let servers = dns_targets(dst, own_net);
             let mut q = first;
             loop {
-                if let Some(r) = crate::dns::resolve_for_client(&engine.rt, LOCAL_CLIENT, &q, dst).await
+                let mut answer = None;
+                for server in &servers {
+                    answer = crate::dns::resolve_for_client(&engine.rt, LOCAL_CLIENT, &q, *server).await;
+                    if answer.is_some() {
+                        break;
+                    }
+                    tracing::debug!("tun: no DNS answer from {server} (asked {dst})");
+                }
+                if let Some(r) = answer
                     && udp.write_all(&r).await.is_err()
                 {
                     return;
@@ -176,6 +219,25 @@ async fn serve_udp(engine: Arc<Engine>, mut udp: ipstack::IpStackUdpStream) {
                     },
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dns_to_the_tun_subnet_goes_to_a_real_server() {
+        let net = (Ipv4Addr::new(198, 18, 0, 1), 15);
+        let real: SocketAddr = "10.0.2.3:53".parse().unwrap();
+        assert_eq!(dns_targets(real, net), vec![real]);
+        let other: SocketAddr = "198.20.0.2:53".parse().unwrap();
+        assert_eq!(dns_targets(other, net), vec![other]);
+        for own in ["198.18.0.2:53", "198.19.255.1:53", "[fd77:7766::2]:53"] {
+            let t = dns_targets(own.parse().unwrap(), net);
+            assert!(!t.is_empty() && t.len() <= 3);
+            assert!(t.iter().all(|a| a.to_string() != own && a.port() == 53));
         }
     }
 }

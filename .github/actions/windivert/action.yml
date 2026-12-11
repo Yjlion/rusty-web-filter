@@ -1,0 +1,30 @@
+name: WinDivert
+description: >
+  The official WinDivert release (signed WinDivert64.sys), checksum-verified,
+  for builds with the `windivert` feature: sets WINDIVERT_PATH (WinDivert.lib
+  to link, and the driver that crates/core/build.rs embeds), WINDIVERT_DLL
+  and WINDIVERT_LICENSE (shipped beside the exe), and puts the DLL on PATH
+  for the tests.
+inputs:
+  version:
+    default: 2.2.2
+  sha256:
+    default: 63cb41763bb4b20f600b6de04e991a9c2be73279e317d4d82f237b150c5f3f15
+runs:
+  using: composite
+  steps:
+    - shell: pwsh
+      env:
+        VERSION: ${{ inputs.version }}
+        SHA256: ${{ inputs.sha256 }}
+      run: |
+        $zip = Join-Path $env:RUNNER_TEMP "WinDivert.zip"
+        Invoke-WebRequest "https://github.com/basil00/WinDivert/releases/download/v$env:VERSION/WinDivert-$env:VERSION-A.zip" -OutFile $zip
+        $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+        if ($got -ne $env:SHA256) { throw "WinDivert.zip: sha256 $got, expected $env:SHA256" }
+        Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
+        $dir = Join-Path $env:RUNNER_TEMP "WinDivert-$env:VERSION-A"
+        "WINDIVERT_PATH=$dir\x64" >> $env:GITHUB_ENV
+        "WINDIVERT_LICENSE=$dir\LICENSE" >> $env:GITHUB_ENV
+        "WINDIVERT_DLL=$dir\x64\WinDivert.dll" >> $env:GITHUB_ENV
+        "$dir\x64" >> $env:GITHUB_PATH

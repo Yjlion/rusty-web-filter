@@ -551,7 +551,7 @@ impl Policy {
     }
 
     pub fn from_json(data: &[u8]) -> serde_json::Result<Policy> {
-        serde_json::from_slice(data)
+        serde_json::from_slice(super::de::strip_bom(data))
     }
 
     /// Parse a policy submitted through the API: the legacy downgrade of an

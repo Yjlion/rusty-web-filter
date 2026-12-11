@@ -31,7 +31,11 @@ sha256sum -c SHA256SUMS --ignore-missing
 ```
 
 The binary has everything built in: the UI, the classifiers and the Windows
-TUN driver. Nothing else needs to be installed.
+TUN driver. Nothing else needs to be installed. On Windows, keep
+`WinDivert.dll` from the archive next to `webfilter.exe`: the `windivert`
+host capture uses it, and writes the WinDivert driver (`WinDivert64.sys`,
+embedded in the binary) beside them. WinDivert's licence is in
+`WinDivert-LICENSE.txt` in the archive.
 
 ## First run
 

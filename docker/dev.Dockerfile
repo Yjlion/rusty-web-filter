@@ -25,6 +25,12 @@ RUN apt-get update \
  && curl -fsSL "https://github.com/aya-rs/bpf-linker/releases/download/${BPF_LINKER_VERSION}/bpf-linker-x86_64-unknown-linux-musl.tar.zst" \
     | tar --zstd -x -C /usr/local/bin \
  && bpf-linker --version
+# Windows type-checking (`cargo clippy --target x86_64-pc-windows-gnu`):
+# the capture code behind cfg(windows) is otherwise never compiled here.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
+ && rm -rf /var/lib/apt/lists/* \
+ && rustup target add x86_64-pc-windows-gnu
 # Named volumes start from these directories: writable for any --user.
 RUN mkdir -p /src/target /usr/local/cargo/registry \
  && chmod 1777 /src/target /usr/local/cargo/registry

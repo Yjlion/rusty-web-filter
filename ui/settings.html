@@ -166,7 +166,7 @@
                      class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
             </div>
             <div>
-              <label class="text-xs font-medium text-gray-700 block mb-1">Outbound interface <span class="text-gray-400">(optional)</span></label>
+              <label class="text-xs font-medium text-gray-700 block mb-1">Outbound interface <span class="text-gray-400">(Windows, optional: default is the interface of the default route)</span></label>
               <input type="text" x-model="settings.tun2socks.interface_name" placeholder="Wi-Fi / eth0"
                      class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
             </div>
@@ -188,7 +188,11 @@
           </div>
           <label class="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.tun2socks.auto_routes" />
-            <span class="text-sm text-gray-700">Manage routes automatically <span class="text-gray-400">(Linux: private table 8888, so the main routing table is never edited; elsewhere add routes to the device yourself)</span></span>
+            <span class="text-sm text-gray-700">Manage routes automatically <span class="text-gray-400">(Linux: private table 8888, so the main routing table is never edited; Windows: two half-default routes into the TUN, the default route is left alone)</span></span>
+          </label>
+          <label class="flex items-center gap-3 cursor-pointer">
+            <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.tun2socks.leak_guard" />
+            <span class="text-sm text-gray-700">Leak guard <span class="text-gray-400">(Windows: block DNS and QUIC leaving outside the TUN for every program but the filter)</span></span>
           </label>
           <label class="flex items-center gap-3 cursor-pointer">
             <input type="checkbox" class="w-4 h-4 accent-blue-600" x-model="settings.tun2socks.ipv6" />
@@ -196,7 +200,7 @@
           </label>
           <div>
             <label class="text-xs font-medium text-gray-700 block mb-1">DNS servers</label>
-            <p class="text-xs text-gray-400 mb-2">Windows only. On Linux, captured DNS is answered by this policy&rsquo;s DoH resolver, so a resolver set on the TUN device is never consulted.</p>
+            <p class="text-xs text-gray-400 mb-2">Windows only: set on the TUN adapter (empty = an address inside the TUN subnet). Queries to them cross the TUN and are answered by the filter. On Linux, captured DNS is answered by this policy&rsquo;s DoH resolver, so a resolver set on the TUN device is never consulted.</p>
             <div class="space-y-2">
               <template x-for="(dns, i) in settings.tun2socks.dns_servers" :key="i">
                 <div class="flex items-center gap-2">
@@ -228,11 +232,11 @@
           </div>
         </div>
 
-        <!-- Linux host capture and gateway backend -->
+        <!-- Host capture (Linux, Windows) and gateway backend (Linux) -->
         <div x-show="settings.host_capture && settings.gateway" x-cloak class="bg-card rounded-xl shadow-sm border border-gray-100 p-6 space-y-4 mb-4">
           <div>
-            <h2 class="text-sm font-semibold text-gray-900">Linux capture backends</h2>
-            <p class="text-xs text-gray-500 mt-0.5">Host capture sends this machine's own web traffic into the filter without a TUN device; the gateway backend decides how LAN traffic routed through this machine is captured. Linux only, root or CAP_NET_ADMIN (eBPF also needs CAP_BPF and CAP_SYS_ADMIN). Host capture and TUN capture cannot be enabled together. Starts, stops and reconfigures as soon as you save.</p>
+            <h2 class="text-sm font-semibold text-gray-900">Capture backends</h2>
+            <p class="text-xs text-gray-500 mt-0.5">Host capture sends this machine's own web traffic into the filter without a TUN device; the gateway backend (Linux only) decides how LAN traffic routed through this machine is captured. Linux needs root or CAP_NET_ADMIN (eBPF also needs CAP_BPF and CAP_SYS_ADMIN); Windows uses WinDivert and needs Administrator. Host capture and TUN capture cannot be enabled together. Starts, stops and reconfigures as soon as you save.</p>
           </div>
           <div class="grid grid-cols-2 gap-3 text-xs">
             <div class="rounded-lg border border-gray-100 bg-gray-50 px-3 py-2">
@@ -257,9 +261,10 @@
                 <div>
                   <label class="text-xs font-medium text-gray-700 block mb-1">Host capture backend</label>
                   <select x-model="settings.host_capture.backend" class="w-full border border-gray-200 rounded-lg px-2 py-2 text-sm bg-card focus:outline-none focus:ring-2 focus:ring-blue-500">
-                    <option value="pbr">Policy routing + TPROXY (nftables)</option>
-                    <option value="nfqueue">NFQUEUE steering (per-flow decision)</option>
-                    <option value="ebpf">eBPF cgroup connect hook</option>
+                    <option value="pbr" x-show="!isWindows()">Policy routing + TPROXY (nftables)</option>
+                    <option value="nfqueue" x-show="!isWindows()">NFQUEUE steering (per-flow decision)</option>
+                    <option value="ebpf" x-show="!isWindows()">eBPF cgroup connect hook</option>
+                    <option value="windivert" x-show="isWindows()">WinDivert packet reflection (Windows)</option>
                   </select>
                 </div>
                 <div>
@@ -274,7 +279,7 @@
                          @change="settings.host_capture.bypass_cidrs = parseList($event.target.value)"
                          class="w-full border border-gray-200 rounded-lg px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500" />
                 </div>
-                <div>
+                <div x-show="!isWindows()">
                   <label class="text-xs font-medium text-gray-700 block mb-1">Exempt user ids <span class="text-gray-400">(optional)</span></label>
                   <input type="text" :value="(settings.host_capture.exempt_uids || []).join(', ')"
                          @change="settings.host_capture.exempt_uids = parsePorts($event.target.value, 4294967295)"
@@ -288,7 +293,7 @@
             </div>
           </template>
           <template x-if="settings.gateway">
-            <div class="space-y-3 border-t border-gray-100 pt-4">
+            <div x-show="!isWindows()" class="space-y-3 border-t border-gray-100 pt-4">
               <div class="grid grid-cols-2 gap-4">
                 <div>
                   <label class="text-xs font-medium text-gray-700 block mb-1">Gateway backend</label>
@@ -767,7 +772,7 @@
   <script>
     function settingsPage() {
       return {
-        settings: { proxy_listen: ['0.0.0.0:8080', 'socks5@127.0.0.1:1080'], mgmt_host: '127.0.0.1', mgmt_port: 8000, cert_dir: './certs', policies_dir: './policies', logs_dir: './logs', categories_dir: './categories', log_blocks: true, log_requests: true, log_retention_days: 30, default_policy: null, auth_enabled: false, has_password: false, pac_proxy_host: '', pac_direct_hosts: [], pac_direct_ips: [], mgmt_hostname: 'web.filter', upstream_proxy: '', upstream_auth: '', ui_language: 'en', proxy_auth_enabled: false, proxy_auth_username: '', has_proxy_auth: false, adblock: { dir: './adblock', update_hours: 24, custom_lists: [] }, tun2socks: { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] } },
+        settings: { proxy_listen: ['0.0.0.0:8080', 'socks5@127.0.0.1:1080'], mgmt_host: '127.0.0.1', mgmt_port: 8000, cert_dir: './certs', policies_dir: './policies', logs_dir: './logs', categories_dir: './categories', log_blocks: true, log_requests: true, log_retention_days: 30, default_policy: null, auth_enabled: false, has_password: false, pac_proxy_host: '', pac_direct_hosts: [], pac_direct_ips: [], mgmt_hostname: 'web.filter', upstream_proxy: '', upstream_auth: '', ui_language: 'en', proxy_auth_enabled: false, proxy_auth_username: '', has_proxy_auth: false, adblock: { dir: './adblock', update_hours: 24, custom_lists: [] }, tun2socks: { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, leak_guard: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] } },
         status: { proxy_port: null, tun2socks: { running: false, platform: 'unknown', supported: false, privilege_ok: false, socks_addr: '', binary_present: false } },
         newPassword: '',
         newProxyAuthPassword: '',
@@ -1054,6 +1059,8 @@
           setTimeout(() => { this.alert = ''; }, 5000);
         },
 
+        isWindows() { return ((this.status.host_capture || this.status.tun2socks || {}).platform) === 'windows'; },
+
         captureLine(st) {
           if (!st) return 'unknown';
           if (!st.supported) return `Unsupported on ${st.platform || 'this platform'}`;
@@ -1064,7 +1071,7 @@
         parsePorts(v, max = 65535) { return this.parseList(v).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= max); },
 
         normalizeTun(t) {
-          const d = { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] };
+          const d = { enabled: false, device_name: 'webfilter-tun', interface_name: '', tun_address: '198.18.0.1', tun_gateway: '198.18.0.1', tun_netmask: '255.254.0.0', dns_servers: [], auto_routes: true, ipv6: true, leak_guard: true, bypass_cidrs: ['127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'] };
           const out = { ...d, ...(t || {}) };
           if (!Array.isArray(out.dns_servers)) out.dns_servers = d.dns_servers;
           if (!Array.isArray(out.bypass_cidrs)) out.bypass_cidrs = d.bypass_cidrs;

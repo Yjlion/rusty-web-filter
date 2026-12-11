@@ -1,10 +1,12 @@
 //! Traffic capture: in-process TUN for this host; transparent host capture
-//! without TUN (PBR/TPROXY, NFQUEUE steering or an eBPF connect hook); and a
-//! gateway for LAN clients (nftables REDIRECT, PBR/TPROXY, NFQUEUE steering
-//! or TC eBPF). All follow settings live: the manager tears down and
-//! re-applies when their configuration changes, always through one teardown
-//! path per subsystem.
+//! without TUN (PBR/TPROXY, NFQUEUE steering or an eBPF connect hook on
+//! Linux, WinDivert on Windows); and a gateway for LAN clients (nftables
+//! REDIRECT, PBR/TPROXY, NFQUEUE steering or TC eBPF). All follow settings
+//! live: the manager tears down and re-applies when their configuration
+//! changes, always through one teardown path per subsystem.
 
+pub mod divert;
+pub mod divert_nat;
 pub mod ebpf;
 pub mod gateway;
 pub mod nfqueue;
@@ -13,6 +15,8 @@ pub mod pbr;
 pub mod privilege;
 pub mod routes;
 pub mod tun;
+pub mod wfp;
+pub mod winroute;
 
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -21,8 +25,8 @@ use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
 use crate::models::{
-    BACKEND_EBPF, BACKEND_NFQUEUE, BACKEND_NFTABLES, BACKEND_PBR, GATEWAY_BACKENDS, GatewayConfig, GlobalSettings, HOST_BACKENDS,
-    HostCaptureConfig, TunConfig,
+    BACKEND_EBPF, BACKEND_NFQUEUE, BACKEND_NFTABLES, BACKEND_PBR, BACKEND_WINDIVERT, GATEWAY_BACKENDS, GatewayConfig,
+    GlobalSettings, HOST_BACKENDS, HostCaptureConfig, TunConfig, host_backends_for,
 };
 use crate::proxy::Engine;
 use crate::proxy::listeners::ListenerSet;
@@ -31,12 +35,43 @@ fn platform() -> &'static str {
     std::env::consts::OS
 }
 
+/// Windows-only state that is released by dropping it (routes, WFP filters).
+#[derive(Default)]
+struct WinGuards {
+    #[cfg(windows)]
+    routes: Option<winroute::RouteGuard>,
+    #[cfg(windows)]
+    wfp: Option<wfp::Guard>,
+}
+
+impl WinGuards {
+    fn release(&mut self) {
+        // Filters first: they block what leaves outside the TUN, and the
+        // TUN routes are about to go.
+        #[cfg(windows)]
+        {
+            self.wfp = None;
+            self.routes = None;
+        }
+    }
+
+    fn wfp_filters(&self) -> usize {
+        #[cfg(windows)]
+        {
+            self.wfp.as_ref().map(|g| g.filters).unwrap_or(0)
+        }
+        #[cfg(not(windows))]
+        0
+    }
+}
+
 #[derive(Default)]
 struct TunState {
     cfg: Option<TunConfig>,
     device: String,
     task: Option<tokio::task::JoinHandle<()>>,
     routes: bool,
+    win: WinGuards,
     last_error: String,
 }
 
@@ -52,6 +87,7 @@ enum Backend {
     Nfqueue(nfqueue::Steering),
     EbpfGateway(#[allow(dead_code)] ebpf::GatewayHook),
     EbpfHost(#[allow(dead_code)] Arc<ebpf::HostHook>),
+    Divert(divert::Steering),
 }
 
 impl Backend {
@@ -67,6 +103,7 @@ impl Backend {
                 let c = s.counters.clone();
                 Some(Arc::new(move || c.json()))
             }
+            Backend::Divert(s) => Some(s.counters()),
             _ => None,
         }
     }
@@ -89,6 +126,7 @@ struct HostState {
     active: bool,
     port: u16,
     backend: Backend,
+    win: WinGuards,
     last_error: String,
     listener_entry: String,
 }
@@ -127,6 +165,7 @@ fn listener_entry(backend: &str, host: bool) -> String {
     let mode = match (backend, host) {
         (BACKEND_PBR, _) | (BACKEND_EBPF, false) => "tproxy",
         (BACKEND_EBPF, true) => "bpfredir",
+        (BACKEND_WINDIVERT, _) => "divert",
         _ => "transparent",
     };
     format!("{mode}@[::]:0#{}", if host { "host" } else { "gateway" })
@@ -217,17 +256,30 @@ impl CaptureManager {
             prefix: tun::netmask_prefix(&cfg.tun_netmask),
             ipv6: cfg.ipv6,
         };
-        if cfg!(target_os = "linux") {
-            // Pre-clean: `ip rule add` is additive, and a crashed run may
-            // have left rules selecting a dead device.
-            routes::teardown(&cfg.device_name, true);
-        }
+        // Pre-clean: `ip rule add` is additive, and a crashed run may have
+        // left rules selecting a dead device (or, on Windows, bypass routes).
+        cleanup_tun(&cfg.device_name);
         let (dev, task) = tun::start(self.engine.clone(), &settings)?;
         st.device = dev.clone();
         st.task = Some(task);
+        #[cfg(windows)]
+        {
+            if cfg.auto_routes {
+                st.win.routes = Some(winroute::RouteGuard::start(&dev, cfg)?);
+                st.routes = true;
+            } else {
+                tracing::warn!("tun: auto_routes is off; add routes to {dev} yourself");
+            }
+            if cfg.leak_guard {
+                st.win.wfp = Some(wfp::Guard::start(&wfp::plan(false, Some(&dev)))?);
+            }
+            tracing::info!("tun: capturing on {dev}");
+            return Ok(());
+        }
+        #[allow(unreachable_code)]
         if cfg.auto_routes {
             if !cfg!(target_os = "linux") {
-                tracing::warn!("tun: automatic routes are only managed on Linux; add routes for {dev} manually");
+                tracing::warn!("tun: automatic routes are not managed on {}; add routes for {dev} manually", platform());
                 return Ok(());
             }
             // Mark our own sockets first so they never loop into the TUN.
@@ -249,6 +301,7 @@ impl CaptureManager {
     /// The egress mark is reset by [`Self::sync_shared`], not here: host
     /// capture may still need it.
     fn stop_tun(st: &mut TunState) {
+        st.win.release();
         if let Some(t) = st.task.take() {
             t.abort();
         }
@@ -267,6 +320,7 @@ impl CaptureManager {
             "interface_name": cfg.interface_name, "auto_routes": cfg.auto_routes, "privilege": privilege, "privilege_ok": ok,
             "last_error": st.last_error, "socks_addr": "in-process", "binary_present": true, "binary_path": "built-in",
             "binary_version": crate::metrics::VERSION, "binary_source": "built-in", "ipv6": cfg.ipv6,
+            "leak_guard": cfg.leak_guard, "wfp_filters": st.win.wfp_filters(),
         });
     }
 
@@ -305,21 +359,35 @@ impl CaptureManager {
     }
 
     async fn start_host(&self, st: &mut HostState, cfg: &HostCaptureConfig) -> Result<(), String> {
-        if !cfg!(target_os = "linux") {
-            return Err(format!("host capture is Linux-only; this is {}", platform()));
-        }
         validate_host_config(cfg)?;
         let backend = cfg.backend.as_str();
+        let here = host_backends_for(platform());
+        if here.is_empty() {
+            return Err(format!("host capture is not available on {}", platform()));
+        }
+        if !here.contains(&backend) {
+            return Err(format!("host_capture backend {backend:?} does not run on {}; use {}", platform(), here.join(" or ")));
+        }
         let (ok, detail) = if backend == BACKEND_EBPF { privilege::has_bpf() } else { privilege::has_net_admin() };
         if !ok {
-            return Err(format!("host capture ({backend}) needs root or capabilities ({detail})"));
+            return Err(format!("host capture ({backend}) needs elevated privileges ({detail})"));
         }
-        if backend == BACKEND_EBPF {
-            if let Some(why) = ebpf::unsupported_reason() {
-                return Err(why);
+        match backend {
+            BACKEND_EBPF => {
+                if let Some(why) = ebpf::unsupported_reason() {
+                    return Err(why);
+                }
             }
-        } else if gateway::nft_path().is_none() {
-            return Err(nft_missing());
+            BACKEND_WINDIVERT => {
+                if let Some(why) = divert::unsupported_reason() {
+                    return Err(why);
+                }
+                if !cfg.exempt_uids.is_empty() {
+                    tracing::warn!("host capture: exempt_uids is not supported by the windivert backend; ignored");
+                }
+            }
+            _ if gateway::nft_path().is_none() => return Err(nft_missing()),
+            _ => {}
         }
         let entry = listener_entry(backend, true);
         st.listener_entry = entry.clone();
@@ -351,6 +419,22 @@ impl CaptureManager {
                 }
                 st.backend = Backend::EbpfHost(hook);
             }
+            BACKEND_WINDIVERT => {
+                // Our own upstream connections must be told apart from the
+                // host's before the first packet is diverted.
+                crate::proxy::upstream::track_own_ports(true);
+                // Before the first reflected SYN: Windows Firewall would
+                // refuse it at the listener.
+                #[cfg(windows)]
+                {
+                    let mut rules = wfp::accept_listener(port);
+                    rules.extend(wfp::plan(cfg.drop_quic, None));
+                    st.win.wfp = Some(wfp::Guard::start(&rules)?);
+                }
+                let steering = divert::Steering::start(cfg, port)?;
+                crate::proxy::transparent::set_peer_lookup(Some(steering.lookup()));
+                st.backend = Backend::Divert(steering);
+            }
             other => return Err(format!("host_capture backend {other:?} is not supported")),
         }
         tracing::info!("host capture: active ({backend}, transparent port {port}, ports {:?})", cfg.intercept_ports);
@@ -360,15 +444,19 @@ impl CaptureManager {
     /// The single host teardown path (every step is safe when not applied).
     fn stop_host(&self, st: &mut HostState) {
         if st.active {
-            pbr::cleanup_table(pbr::TABLE_HOST);
-            let _ = gateway::run_nft(None, &["delete", "table", "inet", nfqueue::TABLE_HOST]);
-            #[cfg(target_os = "linux")]
-            if matches!(st.backend, Backend::EbpfHost(_)) {
+            if cfg!(target_os = "linux") {
+                pbr::cleanup_table(pbr::TABLE_HOST);
+                let _ = gateway::run_nft(None, &["delete", "table", "inet", nfqueue::TABLE_HOST]);
+            }
+            if matches!(st.backend, Backend::EbpfHost(_) | Backend::Divert(_)) {
                 crate::proxy::transparent::set_peer_lookup(None);
             }
         }
-        // Rules are gone: now stop the queue thread / detach programs.
+        st.win.release();
+        // Rules are gone: now stop the queue thread / detach programs (the
+        // WinDivert handle closes here: traffic goes direct again).
         st.backend = Backend::None;
+        crate::proxy::upstream::track_own_ports(false);
         if !st.listener_entry.is_empty() {
             self.listeners.remove_internal(&st.listener_entry);
             st.listener_entry.clear();
@@ -381,12 +469,15 @@ impl CaptureManager {
         let (ok, privilege) = if cfg.backend == BACKEND_EBPF { privilege::has_bpf() } else { privilege::has_net_admin() };
         let backend_supported = match cfg.backend.as_str() {
             BACKEND_EBPF => ebpf::unsupported_reason().is_none(),
-            b => HOST_BACKENDS.contains(&b) && cfg!(target_os = "linux"),
+            BACKEND_WINDIVERT => divert::unsupported_reason().is_none(),
+            b => HOST_BACKENDS.contains(&b) && host_backends_for(platform()).contains(&b),
         };
         let v = json!({
             "configured": true, "enabled": cfg.enabled, "active": st.active, "running": st.active,
-            "supported": cfg!(target_os = "linux"), "platform": platform(),
+            "supported": !host_backends_for(platform()).is_empty(), "platform": platform(),
+            "backends": host_backends_for(platform()),
             "backend": cfg.backend, "backend_supported": backend_supported, "ebpf_compiled_in": ebpf::COMPILED_IN,
+            "windivert_compiled_in": divert::COMPILED_IN, "wfp_filters": st.win.wfp_filters(),
             "intercept_ports": cfg.intercept_ports, "drop_quic": cfg.drop_quic,
             "queue_num": if cfg.backend == BACKEND_NFQUEUE { cfg.nfqueue.queue_num } else { 0 },
             "transparent_port": st.port, "privilege": privilege, "privilege_ok": ok,
@@ -547,10 +638,24 @@ impl CaptureManager {
 
 /// Best-effort removal of anything a previous run left behind.
 pub fn cleanup_host(device: &str) {
+    cleanup_tun(device);
     if cfg!(target_os = "linux") {
-        routes::teardown(device, true);
         gateway::cleanup();
         cleanup_capture(None);
+    }
+}
+
+/// Remove TUN routing state a previous run left: Linux rules and table
+/// 8888, Windows routes carrying [`winroute::ROUTE_METRIC`]. (WFP filters
+/// and WinDivert handles die with the process.)
+pub fn cleanup_tun(device: &str) {
+    if cfg!(target_os = "linux") {
+        routes::teardown(device, true);
+    }
+    #[cfg(windows)]
+    {
+        let _ = device;
+        winroute::cleanup();
     }
 }
 
@@ -710,5 +815,8 @@ mod tests {
         assert_eq!(listener_entry(BACKEND_PBR, true), "tproxy@[::]:0#host");
         assert_eq!(listener_entry(BACKEND_EBPF, false), "tproxy@[::]:0#gateway");
         assert_eq!(listener_entry(BACKEND_EBPF, true), "bpfredir@[::]:0#host");
+        assert_eq!(listener_entry(BACKEND_WINDIVERT, true), "divert@[::]:0#host");
+        use crate::proxy::transparent::OrigDstSource;
+        assert_eq!(OrigDstSource::for_mode("divert"), Some(OrigDstSource::PeerLookup));
     }
 }

@@ -425,7 +425,7 @@ enum Capture {
 }
 
 fn capture_cmd(settings: &Path, cmd: CaptureCmd, which: Capture) -> Result<()> {
-    use webfilter_core::capture::{ebpf, gateway, nfqueue, pbr, privilege, routes};
+    use webfilter_core::capture::{divert, ebpf, gateway, nfqueue, pbr, privilege, routes};
     use webfilter_core::models::{BACKEND_EBPF, BACKEND_NFQUEUE, BACKEND_PBR};
     let s = load(settings)?;
     match cmd {
@@ -436,13 +436,19 @@ fn capture_cmd(settings: &Path, cmd: CaptureCmd, which: Capture) -> Result<()> {
             let ebpf_line = || ebpf::unsupported_reason().unwrap_or_else(|| "available".into());
             // Rulesets are shown with placeholder port 15001.
             match which {
-                Capture::Tun => println!(
-                    "enabled:   {}\ndevice:    {}\nroutes:    {}\nprivilege: {detail} ({})\nengine:    built-in (no external tun2socks needed)",
-                    s.tun2socks.enabled,
-                    s.tun2socks.device_name,
-                    s.tun2socks.auto_routes,
-                    label(na_ok)
-                ),
+                Capture::Tun => {
+                    println!(
+                        "enabled:   {}\ndevice:    {}\nroutes:    {}\nprivilege: {detail} ({})\nengine:    built-in (no external tun2socks needed)",
+                        s.tun2socks.enabled,
+                        s.tun2socks.device_name,
+                        s.tun2socks.auto_routes,
+                        label(na_ok)
+                    );
+                    if cfg!(windows) {
+                        let iface = if s.tun2socks.interface_name.is_empty() { "automatic" } else { &s.tun2socks.interface_name };
+                        println!("interface: {iface}\nleak guard: {}", s.tun2socks.leak_guard);
+                    }
+                }
                 Capture::Gateway => {
                     let g = &s.gateway;
                     println!(
@@ -464,6 +470,22 @@ fn capture_cmd(settings: &Path, cmd: CaptureCmd, which: Capture) -> Result<()> {
                     if let Some(r) = rules {
                         println!("\nruleset that would be installed (transparent port shown as 15001):\n{r}");
                     }
+                }
+                Capture::Host if cfg!(windows) => {
+                    let h = &s.host_capture;
+                    println!(
+                        "enabled:   {}\nbackend:   {}\nports:     {:?}\nwindivert: {}\nprivilege: {detail} ({})",
+                        h.enabled,
+                        h.backend,
+                        h.intercept_ports,
+                        divert::unsupported_reason().unwrap_or_else(|| "available".into()),
+                        label(na_ok)
+                    );
+                    let bypass: Vec<_> = h.bypass_cidrs.iter().filter_map(|c| c.parse().ok()).collect();
+                    println!(
+                        "\nWinDivert filter (transparent port shown as 15001):\n{}",
+                        webfilter_core::capture::divert_nat::filter_string(&h.intercept_ports, 15001, &bypass)
+                    );
                 }
                 Capture::Host => {
                     let h = &s.host_capture;
@@ -492,7 +514,7 @@ fn capture_cmd(settings: &Path, cmd: CaptureCmd, which: Capture) -> Result<()> {
         }
         CaptureCmd::Cleanup => {
             match which {
-                Capture::Tun => routes::teardown(&s.tun2socks.device_name, true),
+                Capture::Tun => webfilter_core::capture::cleanup_tun(&s.tun2socks.device_name),
                 Capture::Gateway => {
                     gateway::cleanup();
                     webfilter_core::capture::cleanup_capture(Some(&s.gateway.interface));

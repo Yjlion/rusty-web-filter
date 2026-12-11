@@ -12,3 +12,6 @@
 /docs/_site/
 /docs/.jekyll-cache/
 /eval-data/
+/tests/windows/logs/
+/tests/windows/.cache/
+/tests/windows/.out/

@@ -1,0 +1,57 @@
+name: Windows capture
+
+# Windows capture end to end on a real Windows runner (Administrator):
+# clippy and the capture unit tests for the Windows code, then
+# tests/windows/run.ps1 for TUN (routes, WFP leak guard) and the WinDivert
+# backend. Kept out of CI like macOS: it needs the Internet and changes the
+# runner's routing while it runs, so it must never block a pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "crates/core/src/capture/**"
+      - "crates/core/src/proxy/**"
+      - "crates/core/build.rs"
+      - "crates/*/Cargo.toml"
+      - "Cargo.lock"
+      - "tests/windows/**"
+      - ".github/workflows/windows.yml"
+      - ".github/actions/windivert/**"
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  capture:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-windivert
+      - uses: ./.github/actions/windivert
+      # ipstack's build script copies wintun.dll into target/<profile>/examples
+      # and fails when cargo has not created that directory yet.
+      - run: New-Item -ItemType Directory -Force target/debug/examples | Out-Null
+      - run: cargo clippy --locked -p webfilter --all-targets --features windivert -- -D warnings
+      - run: "cargo test --locked -p webfilter-core --features windivert --lib -- capture:: models:: proxy::upstream::"
+      - run: cargo build --locked -p webfilter --features windivert
+      # Starts at all (a statically linked WinDivert once broke memset).
+      - run: target/debug/webfilter.exe --version
+      - run: pwsh -File tests/windows/run.ps1 -Exe target/debug/webfilter.exe
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-capture-logs
+          path: tests/windows/logs
+          if-no-files-found: ignore

@@ -47,6 +47,12 @@ pub fn lenient_i64<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
 }
 
 /// Trim ASCII whitespace the way the original schema did for free-text fields.
+/// JSON bytes without a leading UTF-8 byte order mark (Windows editors and
+/// PowerShell 5.1 write one; serde_json rejects it).
+pub fn strip_bom(data: &[u8]) -> &[u8] {
+    data.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(data)
+}
+
 pub fn trim(s: &str) -> String {
     s.trim_matches(|c| c == ' ' || c == '\t' || c == '\n' || c == '\r').to_string()
 }
