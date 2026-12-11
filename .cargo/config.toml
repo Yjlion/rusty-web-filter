@@ -1,0 +1,13 @@
+# Windows: an 8 MiB main-thread stack, as Linux gives. With the 1 MiB MSVC
+# default, unoptimised builds overflow before `main` does anything: the
+# binary (its frame holds every command's future) and the test harnesses.
+# Build-script link arguments cannot reach library unit-test executables,
+# so it is set here, for every artifact. (RUSTFLAGS would replace it.)
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8388608"]
+
+[target.aarch64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8388608"]
+
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "link-arg=-Wl,--stack,8388608"]

@@ -46,7 +46,7 @@ jobs:
       - run: cargo clippy --locked -p webfilter --all-targets --features windivert -- -D warnings
       - run: "cargo test --locked -p webfilter-core --features windivert --lib -- capture:: models:: proxy::upstream::"
       - run: cargo build --locked -p webfilter --features windivert
-      # Starts at all (an unoptimised main once overflowed the 1 MiB stack).
+      # Starts at all (see .cargo/config.toml: main-thread stack size).
       - run: target/debug/webfilter.exe --version
       - run: pwsh -File tests/windows/run.ps1 -Exe target/debug/webfilter.exe
       - if: always()

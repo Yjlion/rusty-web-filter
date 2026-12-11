@@ -5,21 +5,11 @@
 //! With the `windivert` feature on a Windows target, embed
 //! `$WINDIVERT_PATH/WinDivert64.sys` (the signed driver cannot be built
 //! here) for `capture::divert` to write next to the executable.
-//!
-//! On Windows, this crate's test executables get an 8 MiB main-thread
-//! stack: the 1 MiB MSVC default overflows before the first test in
-//! unoptimised builds. (Link arguments are not passed on to dependents;
-//! `crates/webfilter/build.rs` does the same for the binary.)
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rustc-check-cfg=cfg(windivert_sys_embedded)");
     println!("cargo::rustc-check-cfg=cfg(windivert_static)");
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        let flag =
-            if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") { "/STACK:8388608" } else { "-Wl,--stack,8388608" };
-        println!("cargo::rustc-link-arg={flag}");
-    }
     #[cfg(feature = "windivert")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo::rerun-if-env-changed=WINDIVERT_PATH");
