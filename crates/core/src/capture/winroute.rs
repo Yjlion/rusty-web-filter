@@ -258,10 +258,14 @@ mod imp {
     }
 
     fn run_netsh(args: &[&str]) {
-        match std::process::Command::new("netsh").args(args).output() {
+        run_cmd("netsh", args);
+    }
+
+    fn run_cmd(cmd: &str, args: &[&str]) {
+        match std::process::Command::new(cmd).args(args).output() {
             Ok(o) if o.status.success() => {}
-            Ok(o) => tracing::warn!("tun: netsh {}: {}", args.join(" "), String::from_utf8_lossy(&o.stdout).trim()),
-            Err(e) => tracing::warn!("tun: netsh: {e}"),
+            Ok(o) => tracing::warn!("tun: {cmd} {}: {}", args.join(" "), String::from_utf8_lossy(&o.stdout).trim()),
+            Err(e) => tracing::warn!("tun: {cmd}: {e}"),
         }
     }
 
@@ -362,6 +366,10 @@ mod imp {
                     }
                 }
             }
+            // Lookups made before the DNS client noticed the adapter's
+            // servers went out elsewhere (blocked by the leak guard) and
+            // their failures are cached.
+            run_cmd("ipconfig", &["/flushdns"]);
             let s2 = g.state.clone();
             g.task = Some(tokio::spawn(async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
