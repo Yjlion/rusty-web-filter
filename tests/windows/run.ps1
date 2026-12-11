@@ -191,6 +191,30 @@ function Mode-Tun {
     Lifecycle "tun2socks" "/api/tun2socks/status" "tun"
 }
 
+# Why reflected packets go nowhere: WFP drop audit events (5152/5157) with the filter that dropped them.
+function Show-WfpDrops([datetime]$since) {
+    $ev = @(Get-WinEvent -FilterHashtable @{ LogName = "Security"; Id = 5152, 5157; StartTime = $since } -MaxEvents 400 -ErrorAction SilentlyContinue |
+        Where-Object { $_.Message -match "54\d\d\d|\b(80|443)\b" } | Select-Object -First 12)
+    Write-Host "  info  $($ev.Count) WFP drop events since $since"
+    $ids = @{}
+    foreach ($e in $ev) {
+        $x = [xml]$e.ToXml()
+        $d = @{}; foreach ($n in $x.Event.EventData.Data) { $d[$n.Name] = $n.'#text' }
+        Write-Host "        $($e.Id) dir=$($d.Direction) $($d.SourceAddress):$($d.SourcePort) -> $($d.DestAddress):$($d.DestPort) if=$($d.InterfaceIndex) filter=$($d.FilterRTID) layer=$($d.LayerName) app=$($d.Application)"
+        $ids[$d.FilterRTID] = 1
+    }
+    if ($ids.Count -gt 0) {
+        $f = Join-Path $Data "wfp-all.xml"
+        & netsh wfp show filters file="$f" | Out-Null
+        if (Test-Path $f) {
+            $xml = [xml](Get-Content $f -Raw)
+            foreach ($item in $xml.SelectNodes("//filters/item")) {
+                if ($ids.ContainsKey("$($item.filterId)")) { Write-Host "        filter $($item.filterId): $($item.displayData.name) / $($item.displayData.description) provider=$($item.providerKey) layer=$($item.layerKey)" }
+            }
+        }
+    }
+}
+
 function Mode-Windivert {
     Write-Settings @'
 "host_capture": { "enabled": true, "backend": "windivert", "intercept_ports": [80, 443], "drop_quic": true,
@@ -201,7 +225,20 @@ function Mode-Windivert {
     if ($w -gt 0) { Ok "WFP QUIC drop ($w filters)" } else { Bad "WFP QUIC drop" "no webfilter filters" }
     $sys = Join-Path (Split-Path $Exe) "WinDivert64.sys"
     if (Test-Path $sys) { Ok "driver written next to the exe" } else { Bad "driver written next to the exe" $sys }
+    & auditpol /set /subcategory:"Filtering Platform Packet Drop" /success:enable /failure:enable | Out-Null
+    & auditpol /set /subcategory:"Filtering Platform Connection" /failure:enable | Out-Null
+    $since = Get-Date
+    $before = $script:Fail
     Expect-Filtered "/api/host-capture/status"
+    Show-WfpDrops $since
+    if ($script:Fail -gt $before) {
+        # probe only: does the firewall eat the reflected SYNs?
+        Set-NetFirewallProfile -All -Enabled False
+        $o = Fetch "http://example.org/"
+        Write-Host "  info  firewall off: $(if ($o.Contains('Access Blocked')) { 'filtered' } else { $o.Trim() })"
+        Set-NetFirewallProfile -All -Enabled True
+    }
+    Get-NetFirewallProfile | ForEach-Object { Write-Host "  info  firewall $($_.Name): $($_.Enabled) in=$($_.DefaultInboundAction)" }
     $st = Status "/api/host-capture/status"
     if ($st -match '"reflected":[1-9]') { Ok "counters" } else { Bad "counters" $st }
     Lifecycle "host_capture" "/api/host-capture/status" "host-capture"
