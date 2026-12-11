@@ -40,6 +40,9 @@ jobs:
         with:
           key: windows-windivert
       - uses: ./.github/actions/windivert
+      # ipstack's build script copies wintun.dll into target/<profile>/examples
+      # and fails when cargo has not created that directory yet.
+      - run: New-Item -ItemType Directory -Force target/debug/examples | Out-Null
       - run: cargo clippy --locked -p webfilter --all-targets --features windivert -- -D warnings
       - run: "cargo test --locked -p webfilter-core --features windivert --lib -- capture:: models:: proxy::upstream::"
       - run: cargo build --locked -p webfilter --features windivert
