@@ -98,7 +98,11 @@ impl ListenerSet {
     }
 
     async fn bind(self: &Arc<Self>, entry: &str, spec: ListenSpec) -> std::io::Result<()> {
-        let listener = if spec.mode == "tproxy" { bind_transparent(&spec)? } else { TcpListener::bind(spec.bind_addr()).await? };
+        let listener = match spec.mode.as_str() {
+            "tproxy" => bind_transparent(&spec)?,
+            "divert" => bind_dual_stack(&spec)?,
+            _ => TcpListener::bind(spec.bind_addr()).await?,
+        };
         let addr = listener.local_addr()?;
         tracing::info!("proxy: listening on {addr} ({}{})", spec.mode, if spec.tls { "+tls" } else { "" });
         let engine = self.engine.clone();
@@ -233,6 +237,24 @@ where
         "icap" => super::icap::serve(engine, io, conn).await,
         _ => {}
     }
+}
+
+/// A listener on `[::]` that also takes IPv4: Windows defaults to
+/// `IPV6_V6ONLY`, and the reflected WinDivert SYNs are mostly IPv4.
+fn bind_dual_stack(spec: &ListenSpec) -> std::io::Result<TcpListener> {
+    use socket2::{Domain, Socket, Type};
+    let addr: SocketAddr = spec
+        .bind_addr()
+        .parse()
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "listener needs an IP address"))?;
+    let sock = Socket::new(if addr.is_ipv4() { Domain::IPV4 } else { Domain::IPV6 }, Type::STREAM, None)?;
+    if addr.is_ipv6() {
+        sock.set_only_v6(false)?;
+    }
+    sock.set_nonblocking(true)?;
+    sock.bind(&addr.into())?;
+    sock.listen(1024)?;
+    TcpListener::from_std(sock.into())
 }
 
 /// A dual-stack listener with `IP_TRANSPARENT`, which TPROXY and
