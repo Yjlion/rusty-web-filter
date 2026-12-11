@@ -5559,7 +5559,7 @@ dependencies = [
 
 [[package]]
 name = "webfilter"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "bytes",
@@ -5579,7 +5579,7 @@ dependencies = [
 
 [[package]]
 name = "webfilter-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "adblock",
  "anyhow",
@@ -5661,7 +5661,7 @@ dependencies = [
 
 [[package]]
 name = "webfilter-ebpf"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "aya-ebpf",
  "webfilter-ebpf-common",
@@ -5669,7 +5669,7 @@ dependencies = [
 
 [[package]]
 name = "webfilter-ebpf-common"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "aya",
 ]
