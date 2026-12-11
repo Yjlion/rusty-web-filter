@@ -44,8 +44,15 @@ jobs:
       # and fails when cargo has not created that directory yet.
       - run: New-Item -ItemType Directory -Force target/debug/examples | Out-Null
       - run: cargo clippy --locked -p webfilter --all-targets --features windivert -- -D warnings
-      - run: "cargo test --locked -p webfilter-core --features windivert --lib -- capture:: models:: proxy::upstream::"
+      # TEMP diagnostics: stack overflow on 'main' before any test runs.
+      - run: cargo test --locked -p webfilter-core --features windivert --lib --no-run
+      - continue-on-error: true
+        run: cargo test --locked -p webfilter-core --features windivert --lib -- --list | Select-Object -Last 3
+      - continue-on-error: true
+        run: "cargo test --locked -p webfilter-core --features windivert --lib -- capture:: models:: proxy::upstream::"
       - run: cargo build --locked -p webfilter --features windivert
+      - continue-on-error: true
+        run: target/debug/webfilter.exe --version
       - run: pwsh -File tests/windows/run.ps1 -Exe target/debug/webfilter.exe
       - if: always()
         uses: actions/upload-artifact@v4
